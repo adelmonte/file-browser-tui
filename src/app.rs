@@ -390,6 +390,13 @@ pub struct App {
     icon_layout_key: (u16, u16, bool, SortField, u64),
     /// Bumped whenever the listing is replaced.
     listing_gen: u64,
+    /// Folder changes are relisted on a thread: a network folder being
+    /// copied into can take seconds to list. Results come back here.
+    relist_tx: mpsc::Sender<Relisted>,
+    relist_rx: mpsc::Receiver<Relisted>,
+    /// A relisting is running; `relist_again` when more changes came meanwhile.
+    relisting: bool,
+    relist_again: bool,
     /// Show in Groups for the Icons view (`show_groups` is Details').
     pub icon_groups: bool,
     pub grid_area: Rect,
@@ -526,6 +533,7 @@ impl App {
             key_problems.push(format!("thumbnails: unknown {} (known: {})", unknown.join(", "), kinds.join(", ")));
         }
         let (prefetch_tx, prefetch_rx) = spawn_prefetch_lister();
+        let (relist_tx, relist_rx) = mpsc::channel();
         let (count_tx, count_rx) = spawn_counter();
         if let Some(t) = &config.theme {
             match t.clone().try_into::<crate::ui::theme::Theme>() {
@@ -547,6 +555,10 @@ impl App {
             count_gen: 0,
             count_asked: HashMap::new(),
             prefetch_rx,
+            relist_tx,
+            relist_rx,
+            relisting: false,
+            relist_again: false,
             watched_path: cwd.clone(),
             sidebar_w: config.sidebar_w.clamp(10, 50),
             sidebar_dragging: false,
@@ -712,7 +724,62 @@ impl App {
             search.mark_dirty();
             return;
         }
-        let mut listing = match crate::fs::read_dir(&self.cwd, self.show_hidden, self.folders_first, &self.sort) {
+        let listing = crate::fs::read_dir(&self.cwd, self.show_hidden, self.folders_first, &self.sort);
+        let free = free_space(&self.cwd);
+        self.apply_listing(listing, free);
+    }
+
+    /// `reload_dir` off the main thread, for changes the watcher saw.
+    fn relist(&mut self) {
+        if self.search.as_ref().is_some_and(|s| s.has_query()) {
+            return;
+        }
+        if crate::phone::is_phone(&self.cwd) {
+            self.reload_dir();
+            return;
+        }
+        if self.relisting {
+            self.relist_again = true;
+            return;
+        }
+        self.relisting = true;
+        let job = Relisted {
+            dir: self.cwd.clone(),
+            hidden: self.show_hidden,
+            folders_first: self.folders_first,
+            sort: self.sort.clone(),
+            listing_gen: self.listing_gen,
+            listing: Err(anyhow::anyhow!("not listed")),
+            free: None,
+        };
+        let tx = self.relist_tx.clone();
+        std::thread::spawn(move || {
+            let mut job = job;
+            job.listing = crate::fs::read_dir(&job.dir, job.hidden, job.folders_first, &job.sort);
+            job.free = free_space(&job.dir);
+            let _ = tx.send(job);
+        });
+    }
+
+    fn take_relisted(&mut self) {
+        while let Ok(r) = self.relist_rx.try_recv() {
+            self.relisting = false;
+            // Navigated, re-sorted or reloaded since: it's stale
+            let current = r.dir == self.cwd && r.hidden == self.show_hidden && r.folders_first == self.folders_first
+                && r.sort.field == self.sort.field && r.sort.ascending == self.sort.ascending
+                && r.listing_gen == self.listing_gen
+                && !self.search.as_ref().is_some_and(|s| s.has_query());
+            if current {
+                self.apply_listing(r.listing, r.free);
+            }
+            if std::mem::take(&mut self.relist_again) {
+                self.relist();
+            }
+        }
+    }
+
+    fn apply_listing(&mut self, listing: anyhow::Result<DirListing>, free: Option<u64>) {
+        let mut listing = match listing {
             Ok(listing) => listing,
             Err(e) => {
                 tracing::error!("reload_dir: {e}");
@@ -750,7 +817,7 @@ impl App {
         self.listing_gen += 1;
         let old = std::mem::replace(&mut self.listing, listing);
         self.remap_indices(&old);
-        self.free_space = free_space(&self.cwd);
+        self.free_space = free;
     }
 
     /// Mime types are only resolved once per path; restore them so media
@@ -1803,10 +1870,9 @@ impl App {
         self.thumb_cache.drain_ready();
 
         // Coalesce bursts of events into a single reload
-        if self.dir_event_rx.try_iter().count() > 0
-            && !self.search.as_ref().is_some_and(|s| s.has_query())
-        {
-            self.reload_dir();
+        self.take_relisted();
+        if self.dir_event_rx.try_iter().count() > 0 {
+            self.relist();
         }
 
         self.poll_search();
@@ -2460,6 +2526,17 @@ fn spawn_prefetch_lister() -> (mpsc::Sender<(PathBuf, bool)>, mpsc::Receiver<Vec
         }
     });
     (tx, out_rx)
+}
+
+/// A background relisting of `dir`, and what it was listed for.
+struct Relisted {
+    dir: PathBuf,
+    hidden: bool,
+    folders_first: bool,
+    sort: SortState,
+    listing_gen: u64,
+    listing: anyhow::Result<DirListing>,
+    free: Option<u64>,
 }
 
 fn free_space(path: &std::path::Path) -> Option<u64> {
