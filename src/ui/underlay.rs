@@ -248,7 +248,7 @@ pub fn text_selection(app: &mut App, slot: u32, rect: Rect, color: (u8, u8, u8))
 
 /// A rounded bar at pixel geometry (x, y, w, h), under the text.
 pub fn bar(app: &mut App, slot: u32, (x, y, w, h): (u32, u32, u32, u32), color: (u8, u8, u8)) -> bool {
-    place(app, slot, Placed { x, y, w, h, radius: w / 2, fill: color, border: None, z: -1, alpha: 255 })
+    place(app, slot, Placed { x, y, w, h, radius: w.min(h) / 2, fill: color, border: None, z: -1, alpha: 255 })
 }
 
 fn place(app: &mut App, slot: u32, want: Placed) -> bool {
