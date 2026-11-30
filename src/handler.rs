@@ -113,9 +113,24 @@ pub fn handle_key(app: &mut App, ev: KeyEvent) -> bool {
         return false;
     }
 
-    // Help overlay captures all keys
+    // Help overlay captures all keys: the scroll keys scroll, any other closes
     if app.show_help {
-        app.show_help = false;
+        let s = app.last_terminal_size;
+        let (max, page) = crate::ui::help::scroll_limits(app, Rect { x: 0, y: 0, width: s.width, height: s.height });
+        let cur = app.help_scroll.min(max);
+        app.help_scroll = match ev.code {
+            KeyCode::Char('j') | KeyCode::Down => cur.saturating_add(1),
+            KeyCode::Char('k') | KeyCode::Up => cur.saturating_sub(1),
+            KeyCode::PageDown | KeyCode::Char(' ') => cur.saturating_add(page),
+            KeyCode::PageUp => cur.saturating_sub(page),
+            KeyCode::Char('g') | KeyCode::Home => 0,
+            KeyCode::Char('G') | KeyCode::End => max,
+            _ => {
+                app.show_help = false;
+                0
+            }
+        }
+        .min(max);
         return false;
     }
 
@@ -452,7 +467,10 @@ fn run_action(app: &mut App, action: Action) -> bool {
     let target = app.selection.map_or(MenuTarget::Empty, MenuTarget::Entry);
     match action {
         Action::Quit => return app.confirm_quit(),
-        Action::Help => app.show_help = true,
+        Action::Help => {
+            app.show_help = true;
+            app.help_scroll = 0;
+        }
         Action::Search => app.open_search(),
         Action::SelectAll => {
             let n = app.listing.entries.len();
@@ -591,6 +609,14 @@ pub fn handle_mouse(app: &mut App, ev: MouseEvent) {
         if let MouseEventKind::Moved = ev.kind {
             app.mouse_pos = Some((col, row));
         }
+        return;
+    }
+
+    if app.show_help && matches!(ev.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) {
+        let s = app.last_terminal_size;
+        let (max, _) = crate::ui::help::scroll_limits(app, Rect { x: 0, y: 0, width: s.width, height: s.height });
+        let cur = app.help_scroll.min(max);
+        app.help_scroll = if ev.kind == MouseEventKind::ScrollDown { cur.saturating_add(3).min(max) } else { cur.saturating_sub(3) };
         return;
     }
 
