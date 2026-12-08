@@ -502,7 +502,7 @@ fn start_rename(app: &mut App, idx: usize) {
         return;
     }
     if let Some(entry) = app.listing.entries.get(idx) {
-        app.rename_state = Some(RenameState::new(idx, &entry.name.clone()));
+        app.rename_state = Some(RenameState::new(idx, &entry.name.clone(), entry.is_dir));
         app.selection = Some(idx);
     }
 }

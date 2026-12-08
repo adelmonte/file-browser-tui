@@ -157,6 +157,7 @@ pub fn render_grid(f: &mut Frame, app: &mut App, area: Rect) {
 fn draw_rename_box(buf: &mut Buffer, app: &mut App, area: Rect, cell_x: u16, label_y: i32, cell_w: u16) {
     let Some(rename) = &app.rename_state else { return; };
     let (input, cursor_pos, invalid) = (rename.input.clone(), rename.cursor_pos, rename.invalid);
+    let selected = rename.selected_chars();
     let x = cell_x.saturating_sub(1).max(area.x);
     let right = (cell_x + cell_w + 1).min(area.right());
     let width = right - x;
@@ -188,6 +189,26 @@ fn draw_rename_box(buf: &mut Buffer, app: &mut App, area: Rect, cell_x: u16, lab
     }
     let inner = Rect { x: x + 1, y, width: width.saturating_sub(2), height: text_rows };
     Paragraph::new(lines_to_text_centered(&lines, text_w)).style(style).render(inner, buf);
+    if let Some((from, to)) = selected {
+        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+        let mut i = 0;
+        for (row, line) in lines.iter().enumerate() {
+            let mut cx = inner.x + (text_w.saturating_sub(line.width()) / 2) as u16;
+            let mut span: Option<(u16, u16)> = None;
+            for ch in line.chars() {
+                let cw = ch.width().unwrap_or(1) as u16;
+                if i >= from && i < to {
+                    span = Some(span.map_or((cx, cw), |(x, w)| (x, w + cw)));
+                }
+                cx += cw;
+                i += 1;
+            }
+            // One underlay slot per line, the first few lines of a name
+            if let Some((x, width)) = span && row < 8 && inner.y + (row as u16) < inner.bottom() {
+                select_text(buf, app, 50 + row as u32, Rect { x, y: inner.y + row as u16, width, height: 1 });
+            }
+        }
+    }
     let (row, col) = caret_in_lines(&lines, input[..cursor_pos.min(input.len())].chars().count());
     if let Some(line) = lines.get(row) {
         use unicode_width::UnicodeWidthStr;
@@ -200,6 +221,16 @@ fn draw_rename_box(buf: &mut Buffer, app: &mut App, area: Rect, cell_x: u16, lab
     }
 }
 
+/// Mark `rect` (one row) as selected text in a field being edited, in the
+/// menus' highlight color: an underlay over the field's own in Kitty,
+/// which hides cell backgrounds, else the cells' background.
+fn select_text(buf: &mut Buffer, app: &mut App, slot: u32, rect: Rect) {
+    let hl = theme::get().highlight;
+    let style = Style::default().fg(theme::text_strong());
+    let behind = crate::ui::underlay::text_selection(app, slot, rect, hl);
+    buf.set_style(rect, if behind { style } else { style.bg(rgb(hl)) });
+}
+
 /// The name being edited in a list row: a field over `rect` (one row),
 /// scrolled sideways to keep the cursor in view.
 pub fn draw_rename_line(buf: &mut Buffer, app: &mut App, rect: Rect) {
@@ -207,6 +238,7 @@ pub fn draw_rename_line(buf: &mut Buffer, app: &mut App, rect: Rect) {
     let Some(rename) = &app.rename_state else { return; };
     if rect.width < 3 { return; }
     let input = rename.input.clone();
+    let selected = rename.selected_chars();
     let cur = input[..rename.cursor_pos.min(input.len())].chars().count();
     let field = if rename.invalid { theme::get().error } else { theme::get().input };
     let style = if crate::ui::underlay::field(app, 12, rect, field) {
@@ -235,7 +267,15 @@ pub fn draw_rename_line(buf: &mut Buffer, app: &mut App, rect: Rect) {
             cell.set_style(style);
         }
     }
+    let shown = visible.chars().count();
     buf.set_stringn(rect.x + 1, rect.y, visible, text_w, style);
+    if let Some((from, to)) = selected {
+        let (from, to) = (from.max(start), to.min(start + shown));
+        if from < to {
+            let sel = Rect { x: rect.x + 1 + w(&chars[start..from]) as u16, y: rect.y, width: w(&chars[from..to]) as u16, height: 1 };
+            select_text(buf, app, 50, sel);
+        }
+    }
     crate::lineedit::place_caret(rect.x + 1 + w(&chars[start..cur]) as u16, rect.y);
 }
 

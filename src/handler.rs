@@ -269,7 +269,7 @@ pub fn handle_key(app: &mut App, ev: KeyEvent) -> bool {
             KeyCode::Esc => { app.rename_state = None; }
             KeyCode::Enter => { app.commit_rename(); }
             _ => {
-                if lineedit::edit_undoable("rename", &mut rename.input, &mut rename.cursor_pos, ev) == Edit::Changed {
+                if lineedit::edit_selecting("rename", &mut rename.input, &mut rename.cursor_pos, &mut rename.anchor, ev) == Edit::Changed {
                     rename.invalid = false;
                 }
             }

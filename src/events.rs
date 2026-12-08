@@ -221,18 +221,31 @@ pub struct RenameState {
     pub item_idx: usize,
     pub input: String,
     pub cursor_pos: usize,
+    /// The other end of the selected text, if any (see `lineedit::edit_selecting`).
+    pub anchor: Option<usize>,
     /// Last commit was rejected (bad name or target exists); cleared on edit.
     pub invalid: bool,
 }
 
 impl RenameState {
-    pub fn new(item_idx: usize, current_name: &str) -> Self {
-        let len = current_name.len();
+    /// Opens with the name selected, so typing replaces it: all of a
+    /// folder's, a file's up to its extension.
+    pub fn new(item_idx: usize, current_name: &str, is_dir: bool) -> Self {
+        let end = if is_dir { current_name.len() } else { crate::lineedit::stem_end(current_name) };
         Self {
             item_idx,
             input: current_name.to_string(),
-            cursor_pos: len,
+            cursor_pos: end,
+            anchor: Some(0),
             invalid: false,
         }
+    }
+
+    /// The selected text as a range of chars.
+    pub fn selected_chars(&self) -> Option<(usize, usize)> {
+        let a = self.anchor?.min(self.input.len());
+        let c = self.cursor_pos.min(self.input.len());
+        let (s, e) = (a.min(c), a.max(c));
+        (s < e).then(|| (self.input[..s].chars().count(), self.input[..e].chars().count()))
     }
 }

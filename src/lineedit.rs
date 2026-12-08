@@ -239,6 +239,59 @@ pub fn edit_undoable(field: &'static str, text: &mut String, cursor: &mut usize,
     result
 }
 
+/// Where a file name's extension starts (its last dot, or the one before
+/// a `.tar`), else its end: dotfiles and names without one are all stem.
+pub fn stem_end(name: &str) -> usize {
+    match name.rfind('.') {
+        Some(i) if i > 0 => match name[..i].strip_suffix(".tar") {
+            Some(stem) if !stem.is_empty() => stem.len(),
+            _ => i,
+        },
+        _ => name.len(),
+    }
+}
+
+/// `edit_undoable` for a field with selected text, from `anchor` to the
+/// cursor: typing replaces it, Backspace and Delete remove it, Left and
+/// Right go to its ends, and any other key just drops the selection.
+pub fn edit_selecting(field: &'static str, text: &mut String, cursor: &mut usize, anchor: &mut Option<usize>, ev: KeyEvent) -> Edit {
+    let Some(a) = anchor.take().map(|a| a.min(text.len())) else {
+        return edit_undoable(field, text, cursor, ev);
+    };
+    let c = (*cursor).min(text.len());
+    let (start, end) = (a.min(c), a.max(c));
+    if start == end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+        return edit_undoable(field, text, cursor, ev);
+    }
+    let plain = !ev.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+    match ev.code {
+        KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete if plain => {
+            let before = (text.clone(), *cursor);
+            text.drain(start..end);
+            *cursor = start;
+            let typed = match ev.code {
+                KeyCode::Char(ch) => {
+                    text.insert(start, ch);
+                    *cursor = start + ch.len_utf8();
+                    Some(ch)
+                }
+                _ => None,
+            };
+            record(field, before, text, typed);
+            Edit::Changed
+        }
+        KeyCode::Left if plain => {
+            *cursor = start;
+            Edit::Moved
+        }
+        KeyCode::Right if plain => {
+            *cursor = end;
+            Edit::Moved
+        }
+        _ => edit_undoable(field, text, cursor, ev),
+    }
+}
+
 /// The text as spans with a block cursor at `cursor`.
 /// Last keypress/click, so text cursors stay solid while typing and blink
 /// when idle (milliseconds since START).
@@ -326,6 +379,28 @@ mod tests {
         edit(&mut t, &mut c, key(KeyCode::Char('e'), ctrl));
         edit(&mut t, &mut c, key(KeyCode::Char('u'), ctrl));
         assert_eq!((t.as_str(), c), ("", 0));
+    }
+
+    #[test]
+    fn selection_is_replaced() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let none = KeyModifiers::NONE;
+        assert_eq!(stem_end("notes.md"), 5);
+        assert_eq!(stem_end("backup.tar.gz"), 6);
+        assert_eq!(stem_end(".bashrc"), 7);
+        assert_eq!(stem_end("Makefile"), 8);
+        let mut t = "notes.md".to_string();
+        let (mut c, mut a) = (stem_end(&t), Some(0));
+        edit_selecting("sel", &mut t, &mut c, &mut a, key(KeyCode::Char('x'), none));
+        assert_eq!((t.as_str(), c, a), ("x.md", 1, None));
+        edit_selecting("sel", &mut t, &mut c, &mut a, key(KeyCode::Char('z'), KeyModifiers::CONTROL));
+        assert_eq!((t.as_str(), c), ("notes.md", 5));
+        a = Some(0);
+        edit_selecting("sel", &mut t, &mut c, &mut a, key(KeyCode::Left, none));
+        assert_eq!((t.as_str(), c, a), ("notes.md", 0, None));
+        (c, a) = (5, Some(0));
+        edit_selecting("sel", &mut t, &mut c, &mut a, key(KeyCode::Backspace, none));
+        assert_eq!((t.as_str(), c), (".md", 0));
     }
 
     #[test]
