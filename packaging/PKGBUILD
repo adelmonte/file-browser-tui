@@ -1,8 +1,8 @@
 # Maintainer: adelmonte
 
 pkgname=file-browser-tui
-pkgver=1.4.4
-pkgrel=2
+pkgver=1.4.5
+pkgrel=1
 pkgdesc="A Dolphin-like file manager for kitty"
 arch=('x86_64')
 url="https://github.com/adelmonte/file-browser-tui"
