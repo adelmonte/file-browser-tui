@@ -27,7 +27,7 @@ action also has a keyboard shortcut.
   folder tree). View settings are remembered per folder.
 - **Show in Groups**: items grouped by name, date ("Today", "Yesterday", months, ...),
   size or type, in Details and Icons view, per folder.
-- **Thumbnails** for images, videos (with film-strip edges), audio cover art, EPUB,
+- **Thumbnails** for images (AVIF too, with HDR ones tone mapped), videos (with film-strip edges), audio cover art, EPUB,
   comic books, OpenDocument and PDF, plus folder icons showing the pictures inside.
   They're saved in the shared freedesktop cache (`~/.cache/thumbnails`). What's on
   screen loads first, then the screens around it, then the first items of the folders
@@ -78,7 +78,8 @@ action also has a keyboard shortcut.
 - **Drag and drop**: rubber-band selection, dragging onto folders and places, and
   dropping files in from other programs.
 - **Right-click menus**: Open With (your desktop's apps), Open Terminal Here, Compress,
-  Extract, Send to Device (KDE Connect), Properties, and your own actions. KDE service
+  Extract, Set as Wallpaper (pictures), Send to Device (KDE Connect), Properties, and
+  your own actions. KDE service
   menus you already have are imported on first run.
 - **Configurable**: keyboard shortcuts, every interface color, icon theme, folder icons,
   spacing, which files get thumbnails, sidebar places and right-click actions.
@@ -105,6 +106,7 @@ Optional tools, used when installed. `file-browser-tui --check` lists what it fo
 | `xdg-utils` | opening files with their default app |
 | `bsdtar` (libarchive) | Extract (`7z`, `unrar` or `unzip` are used if it can't) |
 | `zip` | Compress to zip |
+| `wallpaper` | Set as Wallpaper on a picture (runs `wallpaper img`) |
 | `cryptsetup` | unlocking encrypted (LUKS) drives |
 | `kdeconnect` (or `lanlink`) | Send to Device, browsing phones over Wi-Fi |
 | `glib2` (`gio`) | file type icons for unusual files |
@@ -223,6 +225,8 @@ Every shortcut is an action you can rebind, from moving with the arrows to tabs 
 split view. Listing an action replaces its default keys; an empty list unbinds it.
 The generated config lists every action with its default keys. (Keys inside text
 fields and dialogs, like typing a name, stay fixed.)
+A few have no key until you give them one: `new_file`, `copy_to_other_pane`,
+`move_to_other_pane` and `set_wallpaper` (the selected picture as the wallpaper).
 
 ```toml
 [keys]

@@ -28,6 +28,14 @@ pub fn detach(cmd: &mut Command) {
     }
 }
 
+/// Run `cmd` to the end in a session of its own, with no input and its
+/// output dropped, for its exit status and what it wrote to stderr. Blocks:
+/// call it off the UI thread.
+pub fn run_own_session(cmd: &mut Command) -> std::io::Result<std::process::Output> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    spawn_own_session(cmd)?.wait_with_output()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -46,5 +54,14 @@ mod tests {
         assert_eq!(f.len(), 3, "{text:?}");
         assert_eq!(f[0], f[1], "session id should be its own pid");
         assert_eq!(f[2], "?", "no controlling terminal");
+    }
+
+    #[test]
+    fn own_session_runs_report_failure() {
+        let out = super::run_own_session(std::process::Command::new("sh").args(["-c", "echo oops >&2; exit 3"])).unwrap();
+        assert_eq!(out.status.code(), Some(3));
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "oops\n");
+        let missing = super::run_own_session(&mut std::process::Command::new("fbt-no-such-program")).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
     }
 }

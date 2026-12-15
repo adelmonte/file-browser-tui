@@ -25,7 +25,7 @@ const TILE_W: u16 = 12;
 /// Icon rows, the name under it, and a gap.
 const TILE_ICON_H: u16 = 3;
 const TILE_H: u16 = TILE_ICON_H + 2;
-const IMAGE_EXTS: &[&str] = &["png", "svg", "svgz", "jpg", "jpeg", "webp", "gif", "bmp", "ico"];
+const IMAGE_EXTS: &[&str] = &["png", "svg", "svgz", "jpg", "jpeg", "webp", "avif", "gif", "bmp", "ico"];
 
 pub struct IconPicker {
     pub dir: PathBuf,

@@ -46,6 +46,8 @@ pub enum MenuAction {
     ExtractHere,
     ExtractToFolder,
     CompressZip,
+    /// Show the picture as the desktop background (`wallpaper img`).
+    SetWallpaper,
     Properties,
     AddToPlaces,
     RemovePlace,
@@ -242,6 +244,9 @@ pub fn build_context_menu(app: &App, target: MenuTarget) -> Vec<MenuItem> {
                 MenuItem::new("tar.gz", MenuAction::CompressTarGz),
                 MenuItem::new("zip", MenuAction::CompressZip),
             ]));
+            if crate::actions::is_image(entry) {
+                items.push(MenuItem::new("\u{f03e}  Set as Wallpaper", MenuAction::SetWallpaper));
+            }
             push_custom_items(app, &mut items, if is_dir { "dir" } else { "file" });
             let mime = if is_dir {
                 "inode/directory".to_string()

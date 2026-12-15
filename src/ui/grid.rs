@@ -602,7 +602,7 @@ fn file_placeholder_icon(ext: &str) -> &'static str {
         "json" | "toml" | "yaml" | "yml"               => "\u{e60b}",
         "md"                                           => "\u{f48a}",
         "pdf"                                          => "\u{f1c1}",
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => "\u{f03e}",
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "svg" => "\u{f03e}",
         "mp4" | "mkv" | "avi" | "mov" | "webm"        => "\u{f03d}",
         "mp3" | "flac" | "ogg" | "wav" | "aac"        => "\u{f001}",
         "zip" | "tar" | "gz" | "xz" | "bz2" | "zst"  => "\u{f1c6}",

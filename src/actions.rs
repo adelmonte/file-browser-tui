@@ -110,6 +110,7 @@ pub fn execute(app: &mut App, action: MenuAction, target: MenuTarget) {
         MenuAction::CompressZip => compress(app, target, false),
         MenuAction::ExtractHere => extract(app, target, false),
         MenuAction::ExtractToFolder => extract(app, target, true),
+        MenuAction::SetWallpaper => set_wallpaper(app, target),
 
         MenuAction::Properties => {
             if let Some(path) = target_path(app, target) {
@@ -647,6 +648,54 @@ fn extract(app: &mut App, target: MenuTarget, own_folder: bool) {
     }
 }
 
+/// Whether the entry is a picture, by its detected type or else its name.
+pub fn is_image(entry: &crate::fs::DirEntry) -> bool {
+    !entry.is_dir && entry.mime_type.clone()
+        .or_else(|| crate::mime::guess_by_name(&entry.path))
+        .is_some_and(|m| m.starts_with("image/"))
+}
+
+fn set_wallpaper(app: &mut App, target: MenuTarget) {
+    let MenuTarget::Entry(idx) = target else { return; };
+    let Some(entry) = app.listing.entries.get(idx) else { return; };
+    if !is_image(entry) {
+        app.notify(format!("{} isn't a picture", entry.name));
+        return;
+    }
+    let (path, name) = (entry.path.clone(), entry.name.clone());
+    let tx = app.job_tx.clone();
+    std::thread::spawn(move || {
+        // Unpacked first when in an archive or on a phone
+        let notice = match crate::vfs::materialize(&path) {
+            Ok(path) => {
+                let path = std::path::absolute(&path).unwrap_or(path);
+                match crate::launch::run_own_session(&mut wallpaper_command(&path)) {
+                    Ok(out) if out.status.success() => format!("Wallpaper set to {name}"),
+                    Ok(out) => {
+                        let err = String::from_utf8_lossy(&out.stderr);
+                        let why = err.lines().rev().map(str::trim).find(|l| !l.is_empty())
+                            .map_or_else(|| out.status.to_string(), str::to_string);
+                        format!("Couldn't set the wallpaper: {why}")
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound =>
+                        "Couldn't set the wallpaper: `wallpaper` isn't installed".into(),
+                    Err(e) => format!("Couldn't set the wallpaper: {e}"),
+                }
+            }
+            Err(e) => format!("Couldn't unpack {name}: {e}"),
+        };
+        let _ = tx.send(notice);
+    });
+}
+
+/// The wallpaper daemon's client showing `path` on every output. The path
+/// is absolute, so it never reads as `-` (stdin) or a 0x colour.
+fn wallpaper_command(path: &Path) -> Command {
+    let mut cmd = Command::new("wallpaper");
+    cmd.arg("img").arg(path);
+    cmd
+}
+
 fn terminal_command(app: &App) -> String {
     if !app.config.terminal_command.is_empty() {
         app.config.terminal_command.clone()
@@ -714,3 +763,36 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wallpaper_command_shows_the_picture() {
+        let cmd = wallpaper_command(Path::new("/home/me/Pictures/-dark 0x1.avif"));
+        assert_eq!(cmd.get_program(), "wallpaper");
+        let args: Vec<&std::ffi::OsStr> = cmd.get_args().collect();
+        assert_eq!(args, ["img", "/home/me/Pictures/-dark 0x1.avif"]);
+    }
+
+    #[test]
+    fn only_pictures_are_images() {
+        let entry = |name: &str, mime: Option<&str>, is_dir: bool| crate::fs::DirEntry {
+            path: PathBuf::from("/tmp").join(name),
+            name: name.into(),
+            is_dir,
+            size: None,
+            modified: None,
+            created: None,
+            accessed: None,
+            mime_type: mime.map(str::to_string),
+            is_symlink: false,
+            depth: 0,
+        };
+        assert!(is_image(&entry("a.avif", Some("image/avif"), false)));
+        assert!(is_image(&entry("b", Some("image/png"), false)));
+        assert!(!is_image(&entry("c.png", Some("text/plain"), false)));
+        assert!(!is_image(&entry("d.jpg", Some("inode/directory"), true)));
+        assert!(!is_image(&entry("e.txt", Some("text/plain"), false)));
+    }
+}

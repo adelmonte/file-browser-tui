@@ -27,6 +27,7 @@ const TOOLS: &[(&str, &str, Option<&str>)] = &[
     ("bsdtar", "Extract (zip, tar, 7z, rar, iso, ...; libarchive)", None),
     ("tar", "Compress to tar.gz", None),
     ("zip", "Compress to zip", None),
+    ("wallpaper", "Set as Wallpaper (the wallpaper daemon's client)", None),
     ("kdeconnect-cli", "Send to Device / browsing phones (KDE Connect; lanlink works too)", None),
     ("gio", "file type icons for unusual files (fallback)", None),
 ];

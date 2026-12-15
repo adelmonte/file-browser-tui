@@ -544,6 +544,7 @@ fn run_action(app: &mut App, action: Action) -> bool {
         }
         Action::Properties => actions::execute(app, MenuAction::Properties, target),
         Action::OpenTerminal => actions::execute(app, MenuAction::OpenTerminal, MenuTarget::Empty),
+        Action::SetWallpaper => actions::execute(app, MenuAction::SetWallpaper, target),
         Action::ZoomIn => app.resize_icons(1),
         Action::ZoomOut => app.resize_icons(-1),
         Action::ViewIcons => app.set_view_mode(ViewMode::Icons),

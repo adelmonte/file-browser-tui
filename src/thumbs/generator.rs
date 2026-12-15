@@ -268,12 +268,114 @@ fn is_not_found(e: &anyhow::Error) -> bool {
 
 /// Image thumbnail in-process with the image crate (no magick spawn).
 pub fn image_thumb(source: &Path) -> anyhow::Result<DynamicImage> {
-    Ok(upright(image::ImageReader::open(source)?.with_guessed_format()?)?.thumbnail(256, 256))
+    let reader = image::ImageReader::open(source)?.with_guessed_format()?;
+    // AVIF may be HDR, which only its colour box says: read it whole
+    if reader.format() == Some(image::ImageFormat::Avif) {
+        return image_from_memory(&std::fs::read(source)?);
+    }
+    Ok(upright(reader)?.thumbnail(256, 256))
 }
 
 /// An image file's bytes as a thumbnail, the way up its EXIF orientation says.
 pub fn image_from_memory(bytes: &[u8]) -> anyhow::Result<DynamicImage> {
-    Ok(upright(image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?)?.thumbnail(256, 256))
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    let avif = reader.format() == Some(image::ImageFormat::Avif);
+    let img = upright(reader)?.thumbnail(256, 256);
+    Ok(match avif.then(|| nclx(bytes)).flatten() {
+        Some(colour) if colour.is_hdr() => tone_map(&img, colour),
+        _ => img,
+    })
+}
+
+const TRANSFER_PQ: u16 = 16;
+const TRANSFER_HLG: u16 = 18;
+const PRIMARIES_BT2020: u16 = 9;
+/// Nits that SDR white is shown at (ITU-R BT.2408).
+const SDR_WHITE: f32 = 203.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Colour {
+    primaries: u16,
+    transfer: u16,
+}
+
+impl Colour {
+    fn is_hdr(self) -> bool {
+        matches!(self.transfer, TRANSFER_PQ | TRANSFER_HLG)
+    }
+}
+
+/// The colour primaries and transfer function from an AVIF's `colr` box
+/// (nclx type). The image crate decodes HDR as its raw code values.
+fn nclx(bytes: &[u8]) -> Option<Colour> {
+    let at = bytes.windows(8).position(|w| w == b"colrnclx")? + 8;
+    let field = |i: usize| bytes.get(at + i..at + i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+    Some(Colour { primaries: field(0)?, transfer: field(2)? })
+}
+
+/// PQ (SMPTE ST 2084) code value to nits.
+fn pq_to_nits(e: f32) -> f32 {
+    const M1: f32 = 2610.0 / 16384.0;
+    const M2: f32 = 2523.0 / 4096.0 * 128.0;
+    const C1: f32 = 3424.0 / 4096.0;
+    const C2: f32 = 2413.0 / 4096.0 * 32.0;
+    const C3: f32 = 2392.0 / 4096.0 * 32.0;
+    let p = e.clamp(0.0, 1.0).powf(1.0 / M2);
+    ((p - C1).max(0.0) / (C2 - C3 * p)).powf(1.0 / M1) * 10000.0
+}
+
+/// HLG code value to scene light, 0..1.
+fn hlg_to_scene(e: f32) -> f32 {
+    const A: f32 = 0.17883277;
+    const B: f32 = 0.28466892;
+    const C: f32 = 0.5599107;
+    let e = e.clamp(0.0, 1.0);
+    if e <= 0.5 { e * e / 3.0 } else { (((e - C) / A).exp() + B) / 12.0 }
+}
+
+fn srgb_encode(v: f32) -> u8 {
+    let v = v.clamp(0.0, 1.0);
+    let s = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0).round() as u8
+}
+
+/// An HDR (PQ or HLG) picture as 8-bit sRGB: to light in nits, BT.2020 to
+/// BT.709, then extended Reinhard on luminance with SDR white at 1.0 and
+/// the brightest pixel as the white point.
+fn tone_map(img: &DynamicImage, colour: Colour) -> DynamicImage {
+    const TO_709: [[f32; 3]; 3] = [
+        [1.660491, -0.587641, -0.072850],
+        [-0.124550, 1.1329, -0.008349],
+        [-0.018151, -0.100579, 1.11873],
+    ];
+    let src = img.to_rgba32f();
+    let linear: Vec<[f32; 3]> = src.pixels().map(|p| {
+        let rgb = match colour.transfer {
+            TRANSFER_PQ => [p[0], p[1], p[2]].map(pq_to_nits),
+            _ => {
+                // HLG's reference OOTF for a 1000-nit display
+                let s = [p[0], p[1], p[2]].map(hlg_to_scene);
+                let ys = 0.2627 * s[0] + 0.6780 * s[1] + 0.0593 * s[2];
+                s.map(|v| 1000.0 * ys.powf(0.2) * v)
+            }
+        };
+        let rgb = if colour.primaries == PRIMARIES_BT2020 {
+            TO_709.map(|row| row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2])
+        } else {
+            rgb
+        };
+        rgb.map(|v| v.max(0.0) / SDR_WHITE)
+    }).collect();
+    let luma = |c: &[f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let white = linear.iter().map(luma).fold(1.0f32, f32::max);
+    let mut out = image::RgbaImage::new(src.width(), src.height());
+    for ((o, s), c) in out.pixels_mut().zip(src.pixels()).zip(&linear) {
+        let l = luma(c);
+        let scale = if l > 0.0 { (1.0 + l / (white * white)) / (1.0 + l) } else { 1.0 };
+        let [r, g, b] = c.map(|v| srgb_encode(v * scale));
+        *o = image::Rgba([r, g, b, (s[3].clamp(0.0, 1.0) * 255.0).round() as u8]);
+    }
+    DynamicImage::ImageRgba8(out)
 }
 
 /// Decode, turned (or mirrored) as the EXIF orientation says: cameras store
@@ -477,6 +579,111 @@ mod tests {
         let top = thumb.get_pixel(64, 30);
         assert!(top[0] > 200 && top[2] < 60, "red on top, got {top:?}");
         assert_eq!(image_from_memory(&tagged).unwrap().to_rgb8().dimensions(), (128, 256));
+    }
+
+    #[test]
+    fn pq_and_hlg_curves() {
+        assert_eq!(pq_to_nits(0.0), 0.0);
+        assert!((pq_to_nits(1.0) - 10000.0).abs() < 1.0);
+        // BT.2408: 203 nits (SDR white) is PQ 58%, 100 nits is 50.8%
+        assert!((pq_to_nits(0.5806) - 203.0).abs() < 1.0, "{}", pq_to_nits(0.5806));
+        assert!((pq_to_nits(0.5081) - 100.0).abs() < 1.0, "{}", pq_to_nits(0.5081));
+        assert!((hlg_to_scene(0.5) - 1.0 / 12.0).abs() < 1e-6);
+        assert!((hlg_to_scene(1.0) - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn nclx_box_read() {
+        let mut avif = b"....ftypavif....".to_vec();
+        avif.extend_from_slice(&[0, 0, 0, 19]);
+        avif.extend_from_slice(b"colrnclx");
+        avif.extend_from_slice(&[0, 9, 0, 16, 0, 9, 0]);
+        let colour = nclx(&avif).unwrap();
+        assert_eq!(colour, Colour { primaries: 9, transfer: 16 });
+        assert!(colour.is_hdr());
+        assert!(!Colour { primaries: 1, transfer: 13 }.is_hdr());
+        assert_eq!(nclx(b"colrnclx\0\x09"), None);
+        assert_eq!(nclx(b"no colour here"), None);
+    }
+
+    #[test]
+    fn pq_tone_mapped_to_sdr() {
+        let pq = |nits: f32| {
+            // Inverse of pq_to_nits, by bisection
+            let (mut lo, mut hi) = (0.0f32, 1.0f32);
+            for _ in 0..40 {
+                let mid = (lo + hi) / 2.0;
+                if pq_to_nits(mid) < nits { lo = mid } else { hi = mid }
+            }
+            (lo * 65535.0).round() as u16
+        };
+        let hdr = Colour { primaries: PRIMARIES_BT2020, transfer: TRANSFER_PQ };
+        // Nothing past SDR white: shown as is, white as white
+        let white = pq(SDR_WHITE);
+        let img = DynamicImage::ImageRgba16(image::ImageBuffer::from_fn(4, 1, |x, _| {
+            if x == 0 { image::Rgba([white, white, white, 32768]) } else { image::Rgba([0, 0, 0, 65535]) }
+        }));
+        let out = tone_map(&img, hdr).to_rgba8();
+        assert_eq!(out.get_pixel(0, 0).0, [255, 255, 255, 128]);
+        assert_eq!(out.get_pixel(1, 0).0, [0, 0, 0, 255]);
+        // A 2000-nit highlight: it becomes white, SDR white dims but stays
+        // above mid grey, and order is kept
+        let peak = pq(2000.0);
+        let mid = pq(SDR_WHITE / 5.0);
+        let px = [peak, white, mid];
+        let img = DynamicImage::ImageRgb16(image::ImageBuffer::from_fn(3, 1, |x, _| {
+            let v = px[x as usize];
+            image::Rgb([v, v, v])
+        }));
+        let out = tone_map(&img, hdr).to_rgb8();
+        let [p, w, m] = [0, 1, 2].map(|x| out.get_pixel(x, 0)[0]);
+        assert_eq!(p, 255);
+        assert!(w > 160 && w < 255, "white {w}");
+        assert!(m > 40 && m < w, "mid {m}");
+        // BT.2020 primaries: pure 2020 green is out of BT.709, so clips
+        // to its most saturated green
+        let img = DynamicImage::ImageRgb16(image::ImageBuffer::from_pixel(1, 1, image::Rgb([0, white, 0])));
+        let g = tone_map(&img, hdr).to_rgb8().get_pixel(0, 0).0;
+        assert!(g[1] > 200 && g[0] == 0 && g[2] == 0, "{g:?}");
+    }
+
+    #[test]
+    fn hdr_avif_decoded_and_tone_mapped() {
+        // Flat grey at PQ 58% (about 200 nits): SDR white once tone mapped,
+        // where the raw code values would show as mid grey
+        let dir = std::env::temp_dir().join(format!("fbt-avif-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let encode = |name: &str, vf: &str| {
+            let out = dir.join(name);
+            let ok = std::process::Command::new("ffmpeg")
+                .args(["-loglevel", "quiet", "-y", "-f", "lavfi", "-i", "color=c=0x949494:s=64x48", "-frames:v", "1", "-vf", vf])
+                .args(["-c:v", "libsvtav1", "-svtav1-params", "log-level=0"])
+                .arg(&out)
+                .stdout(Stdio::null()).stderr(Stdio::null())
+                .status().is_ok_and(|s| s.success());
+            ok.then_some(out)
+        };
+        let hdr = encode("hdr.avif", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,format=yuv420p10le");
+        let sdr = encode("sdr.avif", "format=yuv420p");
+        let (Some(hdr), Some(sdr)) = (hdr, sdr) else {
+            let _ = std::fs::remove_dir_all(&dir);
+            eprintln!("skipped: no ffmpeg with libsvtav1");
+            return;
+        };
+        let bytes = std::fs::read(&hdr).unwrap();
+        assert_eq!(nclx(&bytes), Some(Colour { primaries: 9, transfer: 16 }));
+        let raw = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        let thumb = image_thumb(&hdr).unwrap().to_rgb8();
+        let sdr_thumb = image_thumb(&sdr).unwrap().to_rgb8();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(thumb.dimensions(), (256, 192));
+        let raw_px = raw.get_pixel(32, 24)[1];
+        let px = thumb.get_pixel(128, 96).0;
+        assert!((140..=156).contains(&raw_px), "raw {raw_px}");
+        assert!(px.iter().all(|&c| c >= 245), "tone mapped {px:?}");
+        // SDR AVIFs are left alone
+        let s = sdr_thumb.get_pixel(128, 96)[1];
+        assert!((140..=156).contains(&s), "sdr {s}");
     }
 
     #[test]

@@ -227,8 +227,9 @@ mod tests {
                 all += &text(&draw(&app, w, h)).split_whitespace().collect::<Vec<_>>().join(" ");
                 all.push(' ');
             }
-            // Every word of every description shows up somewhere
-            for (_, _, _, d) in crate::keys::ACTIONS.iter() {
+            // Every word of every bound action's description shows up
+            // somewhere (unbound ones aren't listed)
+            for (_, _, _, d) in crate::keys::ACTIONS.iter().filter(|a| !a.2.is_empty()) {
                 for word in d.split(' ') {
                     assert!(all.contains(word), "{word} missing at {w}x{h}");
                 }
