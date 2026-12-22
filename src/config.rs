@@ -27,7 +27,8 @@ pub struct Config {
     pub icon_size_idx: usize,
     #[serde(default = "default_sidebar_w")]
     pub sidebar_w: u16,
-    /// Terminal emulator for "Open in terminal". Empty = $TERMINAL, fallback kitty.
+    /// Terminal emulator for "Open in terminal". Empty = $TERMINAL,
+    /// then the first found of terminal, kitty and others.
     #[serde(default)]
     pub terminal_command: String,
     /// Custom folder icon names keyed by absolute directory path.
@@ -327,7 +328,7 @@ fn template() -> String {
 # show_in_groups = true         # Details view: Dolphin's "Show in Groups"
 # icon_size_idx = 3             # icon height: 0 (smallest) to 19, also set with Ctrl+Plus/Minus
 # folder_previews = true        # show a folder's pictures on its icon
-# terminal_command = ""         # for "Open Terminal Here"; empty = $TERMINAL, then kitty
+# terminal_command = ""         # for "Open Terminal Here"; empty = $TERMINAL, then terminal, kitty, ...
 # home_page = "~"               # the folder it opens in and Alt+Home goes to
 # resume = false                # true: open in the folder you were in last time instead
 # kdeconnect = true             # phones under Devices, Send to Device (needs kdeconnect or lanlink)

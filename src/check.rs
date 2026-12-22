@@ -43,7 +43,9 @@ pub fn run() -> i32 {
     let kitty = std::env::var_os("KITTY_WINDOW_ID").is_some()
         || std::env::var("TERM").is_ok_and(|t| t.contains("kitty"));
     line(kitty, "kitty", "images, smooth menus and drag and drop (other terminals get text-drawn icons)");
-    line(has_command("kitty"), "--kitty", "launch in a kitty window with the app's options (use in launchers)");
+    let terminal = crate::actions::default_terminal();
+    let terminal = terminal.split_whitespace().next().unwrap_or_default();
+    line(has_command(terminal), "--window", &format!("launch in a {terminal} window with the app's options (use in launchers)"));
 
     println!("\nTools");
     for &(cmd, what, group) in TOOLS {

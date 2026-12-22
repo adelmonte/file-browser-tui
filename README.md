@@ -143,24 +143,26 @@ mounted there. Without it, the app uses `udisksctl` (udisks2) if that is install
 ## Running it
 
 ```sh
-file-browser-tui --kitty [PATH]  # a new kitty window set up for the app
-file-browser-tui [PATH]          # inside the kitty window you're in
+file-browser-tui --window [PATH]  # a new terminal window set up for the app
+file-browser-tui [PATH]           # inside the terminal window you're in
 ```
 
 `PATH` is a folder to open, or a file to open its folder with it selected. Without one
 it opens your home page (see [Startup](#startup)); `file-browser-tui .` opens the
 folder you're in.
 
-Use `--kitty` in launchers, desktop entries and window manager bindings; the included
-`file-browser-tui.desktop` does. It opens a kitty window without padding, so the
-images line up with the edges, and passes Shift+click, Ctrl+Shift+click and
-`Ctrl+Tab` to the app instead of kitty's own selection and tabs.
+Use `--window` in launchers, desktop entries and window manager bindings; the included
+`file-browser-tui.desktop` does. It starts `$TERMINAL`, or the first one installed of
+terminal, kitty, ghostty, wezterm, foot and a
+few more. In terminal and kitty the window has no padding, so the images line up with
+the edges, and Shift+click, Ctrl+Shift+click and `Ctrl+Tab` go to the app instead of the
+terminal's own selection and tabs. (`--kitty`, its old name, does the same.)
 
 ### As the file dialog for other programs
 
 [xdg-desktop-portal-tui](https://github.com/adelmonte/xdg-desktop-portal-tui) makes the
 app the system's Open and Save dialog (an xdg-desktop-portal file chooser, used by
-Firefox and others). It starts `file-browser-tui --kitty --pick REQUEST`, which shows a
+Firefox and others). It starts `file-browser-tui --window --pick REQUEST`, which shows a
 bar along the bottom: a name field when saving, the program's file types, and
 Open/Save and Cancel. Enter or a double click picks, Esc cancels, Tab moves between
 the name field and the files. The window's app id is `xdg-desktop-portal-tui`, so it

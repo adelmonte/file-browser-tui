@@ -41,8 +41,8 @@ fn main() -> anyhow::Result<()> {
     let launched = std::time::Instant::now();
     match std::env::args().nth(1).as_deref() {
         Some("--check") => std::process::exit(check::run()),
-        Some("--kitty") => {
-            // Become a kitty window running the app with its options
+        Some("--window" | "--kitty") => {
+            // Become a terminal window running the app with its options
             use std::os::unix::process::CommandExt;
             let cmd = if std::env::args().nth(2).as_deref() == Some("--pick") {
                 let Some(req) = std::env::args_os().nth(3).map(std::path::PathBuf::from) else {
@@ -50,15 +50,15 @@ fn main() -> anyhow::Result<()> {
                     std::process::exit(2);
                 };
                 let title = pick::Picking::load(&req).map(|p| p.req.title).unwrap_or_default();
-                actions::kitty_pick_command(&req, &title)
+                actions::pick_window_command(&req, &title)
             } else {
                 let path = std::env::args_os().nth(2).map(std::path::PathBuf::from)
                     .and_then(|p| std::fs::canonicalize(p).ok());
-                actions::kitty_command(path.as_deref())
+                actions::window_command(path.as_deref())
             };
             let Some(mut cmd) = cmd else { std::process::exit(1) };
             let err = cmd.exec();
-            eprintln!("file-browser-tui: couldn't start kitty: {err}");
+            eprintln!("file-browser-tui: couldn't start {}: {err}", cmd.get_program().display());
             std::process::exit(1);
         }
         Some("--version" | "-V") => {
@@ -185,12 +185,12 @@ fn main() -> anyhow::Result<()> {
             app.reveal(&f);
         }
     }
-    // Started in kitty some other way: say once how to get its options
+    // Started some other way: say once how to get the terminal's options
     if first_run
         && app.picker.protocol_type() == ProtocolType::Kitty
         && std::env::var_os(actions::KITTY_ENV).is_none()
     {
-        app.notify("Tip: launch with `file-browser-tui --kitty` for Shift-click selection and no window padding".into());
+        app.notify("Tip: launch with `file-browser-tui --window` for Shift-click selection and no window padding".into());
     }
     if let Some(p) = start.filter(|p| !p.is_dir()) {
         app.reveal(&p);
@@ -240,16 +240,18 @@ fn main() -> anyhow::Result<()> {
 const HELP: &str = "\
 file-browser-tui: a Dolphin-like file manager for kitty
 
-Usage: file-browser-tui [--kitty] [PATH]
+Usage: file-browser-tui [--window] [PATH]
   PATH        folder to open, or a file to open its folder with it selected
               (without one: home_page, or the last folder with resume = true)
 
 Options:
-  --kitty     open in a new kitty window set up for the app (no padding,
-              Shift/Ctrl+Shift clicks reach it); use this in launchers
+  --window    open in a new terminal window set up for the app (no padding,
+              Shift/Ctrl+Shift clicks reach it); use this in launchers.
+              The terminal is $TERMINAL, or the first one found of terminal,
+              kitty and others. --kitty is the old name for it
   --pick REQUEST
               pick files for another program, as xdg-desktop-portal-tui asks
-              (a TOML request; with --kitty first, in a window of its own)
+              (a TOML request; with --window first, in a window of its own)
   --check     list the optional tools and features found on this system
   --version   print the version
   --help      print this help

@@ -155,10 +155,20 @@ pub fn execute(app: &mut App, action: MenuAction, target: MenuTarget) {
 // Target resolution
 // ---------------------------------------------------------------------------
 
+/// Terminals to use when $TERMINAL isn't set, in order.
+pub const TERMINALS: &[&str] = &["terminal", "kitty", "ghostty", "wezterm", "foot", "alacritty", "konsole", "gnome-terminal", "xfce4-terminal"];
+
+/// The terminal to start and its arguments: $TERMINAL, else the first of
+/// `TERMINALS` that's installed.
+pub fn default_terminal() -> String {
+    std::env::var("TERMINAL").ok().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| {
+        TERMINALS.iter().find(|t| crate::check::has_command(t)).unwrap_or(&TERMINALS[0]).to_string()
+    })
+}
+
 /// Kitty options every window of the app is launched with (`--kitty`):
 /// no padding, and Shift/Ctrl+Shift clicks passed to the app.
 const KITTY_ARGS: &[&str] = &[
-    "--app-id=file-browser-tui",
     "-o", "window_margin_width=0",
     "-o", "window_padding_width=0",
     "-o", "mouse_map=shift+left press grabbed",
@@ -172,28 +182,97 @@ const KITTY_ARGS: &[&str] = &[
     "-o", "map ctrl+shift+tab",
 ];
 
+/// The same for terminal.
+const TERMINAL_ARGS: &[&str] = &[
+    "-o", "window.padding=0",
+    "-o", "window.margin=0",
+    "-o", "mouse.shift-overrides-grab=false",
+    "-o", "keys.ctrl+tab=none",
+    "-o", "keys.ctrl+shift+tab=none",
+];
+
+/// `terminal` opening a window with this app id, title and folder; the
+/// program to run in it comes after. Terminals without the options for it
+/// get as much as they know.
+fn terminal_window(terminal: &str, app_id: &str, title: &str, dir: Option<&Path>) -> Command {
+    let mut parts = terminal.split_whitespace();
+    let bin = parts.next().unwrap_or(TERMINALS[0]);
+    let mut cmd = Command::new(bin);
+    cmd.args(parts);
+    let dir_arg = |flag: &str| dir.map(|d| format!("{flag}={}", d.display()));
+    let title_arg = |flag: &str| (!title.is_empty()).then(|| format!("{flag}={title}"));
+    match Path::new(bin).file_name().and_then(|n| n.to_str()).unwrap_or(bin) {
+        "kitty" => {
+            cmd.arg(format!("--app-id={app_id}")).args(KITTY_ARGS);
+            cmd.args(title_arg("--title")).args(dir_arg("--directory"));
+        }
+        "terminal" => {
+            cmd.args(["--app-id", app_id]).args(TERMINAL_ARGS);
+            if !title.is_empty() {
+                cmd.args(["-T", title]);
+            }
+            if let Some(d) = dir {
+                cmd.arg("-d").arg(d);
+            }
+            cmd.arg("-e");
+        }
+        "foot" | "footclient" => {
+            cmd.arg(format!("--app-id={app_id}")).arg("--override=main.pad=0x0");
+            cmd.args(title_arg("--title")).args(dir_arg("--working-directory"));
+        }
+        "ghostty" => {
+            cmd.args(["--window-padding-x=0", "--window-padding-y=0"]);
+            cmd.args(title_arg("--title")).args(dir_arg("--working-directory")).arg("-e");
+        }
+        "wezterm" => {
+            cmd.args(["start", "--class", app_id]);
+            if let Some(d) = dir {
+                cmd.arg("--cwd").arg(d);
+            }
+            cmd.arg("--");
+        }
+        "alacritty" => {
+            cmd.args(["--class", app_id]);
+            if !title.is_empty() {
+                cmd.args(["-T", title]);
+            }
+            cmd.arg("-e");
+        }
+        "gnome-terminal" => {
+            cmd.arg("--");
+        }
+        "xfce4-terminal" => {
+            cmd.arg("-x");
+        }
+        _ => {
+            cmd.arg("-e");
+        }
+    }
+    if let Some(d) = dir {
+        cmd.current_dir(d);
+    }
+    cmd.env(KITTY_ENV, "1");
+    cmd
+}
+
 /// Another window of the app at `path` (a file opens its folder with it
 /// selected).
 pub fn open_new_window(path: &Path) {
-    if let Some(mut cmd) = kitty_command(Some(path)) {
+    if let Some(mut cmd) = window_command(Some(path)) {
         crate::launch::detach(&mut cmd);
     }
 }
 
-/// Set in windows started by `kitty_command`, so the app knows kitty has
-/// its options.
+/// Set in windows started by `window_command`, so the app knows the
+/// terminal has its options.
 pub const KITTY_ENV: &str = "FILE_BROWSER_TUI_KITTY";
 
-/// A kitty window running this app with `KITTY_ARGS`, at `path` (a file
+/// A terminal window running this app with its options, at `path` (a file
 /// opens its folder with it selected) or the current folder.
-pub fn kitty_command(path: Option<&Path>) -> Option<Command> {
+pub fn window_command(path: Option<&Path>) -> Option<Command> {
     let exe = std::env::current_exe().ok()?;
-    let mut cmd = Command::new("kitty");
-    cmd.args(KITTY_ARGS).env(KITTY_ENV, "1");
-    if let Some(path) = path {
-        let dir = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
-        cmd.arg(format!("--directory={}", dir.display()));
-    }
+    let dir = path.map(|p| if p.is_dir() { p } else { p.parent().unwrap_or(p) });
+    let mut cmd = terminal_window(&default_terminal(), "file-browser-tui", "", dir);
     cmd.arg(exe);
     if let Some(path) = path {
         cmd.arg(path);
@@ -201,15 +280,11 @@ pub fn kitty_command(path: Option<&Path>) -> Option<Command> {
     Some(cmd)
 }
 
-/// A kitty window picking files for the portal, with its own app id so
+/// A terminal window picking files for the portal, with its own app id so
 /// the compositor can float it like a dialog.
-pub fn kitty_pick_command(request: &Path, title: &str) -> Option<Command> {
+pub fn pick_window_command(request: &Path, title: &str) -> Option<Command> {
     let exe = std::env::current_exe().ok()?;
-    let mut cmd = Command::new("kitty");
-    cmd.arg("--app-id=xdg-desktop-portal-tui").args(&KITTY_ARGS[1..]).env(KITTY_ENV, "1");
-    if !title.is_empty() {
-        cmd.arg(format!("--title={title}"));
-    }
+    let mut cmd = terminal_window(&default_terminal(), "xdg-desktop-portal-tui", title, None);
     cmd.arg(exe).arg("--pick").arg(request);
     Some(cmd)
 }
@@ -700,13 +775,13 @@ fn terminal_command(app: &App) -> String {
     if !app.config.terminal_command.is_empty() {
         app.config.terminal_command.clone()
     } else {
-        std::env::var("TERMINAL").unwrap_or_else(|_| "kitty".into())
+        default_terminal()
     }
 }
 
 /// Terminal program for apps that need one (Terminal=true).
 fn terminal_bin(app: &App) -> String {
-    terminal_command(app).split_whitespace().next().unwrap_or("kitty").to_string()
+    terminal_command(app).split_whitespace().next().unwrap_or(TERMINALS[0]).to_string()
 }
 
 fn open_terminal(app: &App, dir: &Path) {
@@ -794,5 +869,23 @@ mod tests {
         assert!(!is_image(&entry("c.png", Some("text/plain"), false)));
         assert!(!is_image(&entry("d.jpg", Some("inode/directory"), true)));
         assert!(!is_image(&entry("e.txt", Some("text/plain"), false)));
+    }
+
+    #[test]
+    fn terminal_windows_get_their_options() {
+        let line = |terminal: &str| {
+            let cmd = terminal_window(terminal, "app", "Open a file", Some(Path::new("/tmp")));
+            let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            (cmd.get_program().to_string_lossy().into_owned(), args)
+        };
+        let (bin, args) = line("terminal");
+        assert_eq!(bin, "terminal");
+        assert_eq!(args[..2], ["--app-id", "app"]);
+        assert_eq!(args[args.len() - 5..], ["-T", "Open a file", "-d", "/tmp", "-e"]);
+        let (_, args) = line("/usr/bin/kitty");
+        assert_eq!(args[0], "--app-id=app");
+        assert_eq!(args[args.len() - 2..], ["--title=Open a file", "--directory=/tmp"]);
+        assert_eq!(line("foot -F").1[..2], ["-F", "--app-id=app"]);
+        assert_eq!(line("something-else"), ("something-else".into(), vec!["-e".to_string()]));
     }
 }
