@@ -133,7 +133,8 @@ fn associations(mimes: &[String]) -> Associations {
 /// undoes associations from less important files.
 fn parse_associations(mimes: &[String], texts: &[String]) -> Associations {
     let mut a = Associations::default();
-    let (mut defaults, mut added): (Vec<(usize, String)>, Vec<(usize, String)>) = Default::default();
+    let mut defaults: Vec<(usize, String)> = Vec::new();
+    let mut added: Vec<(usize, String)> = Vec::new();
     for text in texts {
         let mut removed_here = Vec::new();
         let (had_defaults, had_added) = (defaults.len(), added.len());
