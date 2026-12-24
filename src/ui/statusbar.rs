@@ -95,8 +95,11 @@ pub fn render_statusbar(f: &mut Frame, app: &mut App, area: Rect) {
     }
     right.push(Span::raw(" "));
 
-    f.render_widget(Paragraph::new(Line::from(left)), area);
-    f.render_widget(Paragraph::new(Line::from(right)).alignment(Alignment::Right), area);
+    // The left text stops short of the right one instead of running into it
+    let right = Line::from(right);
+    let left_w = area.width.saturating_sub(right.width() as u16 + 1);
+    f.render_widget(Paragraph::new(Line::from(left)), Rect { width: left_w, ..area });
+    f.render_widget(Paragraph::new(right).alignment(Alignment::Right), area);
 }
 
 /// A running file operation: what and how far on the left, a bar with the
