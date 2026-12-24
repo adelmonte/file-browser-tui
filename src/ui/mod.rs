@@ -296,7 +296,7 @@ pub fn band_rect((ax, ay): (u16, u16), (bx, by): (u16, u16)) -> Rect {
     Rect { x: ax.min(bx), y: ay.min(by), width: ax.abs_diff(bx) + 1, height: ay.abs_diff(by) + 1 }
 }
 
-fn confirm_delete_rect(term: Rect) -> Rect {
+pub(crate) fn confirm_delete_rect(term: Rect) -> Rect {
     centered(term, 44, 7)
 }
 
@@ -552,7 +552,7 @@ fn render_conflict_prompt(f: &mut Frame, app: &mut App) {
     }
 }
 
-fn render_confirm_delete(f: &mut Frame, app: &App) {
+fn render_confirm_delete(f: &mut Frame, app: &mut App) {
     let Some(ref cd) = app.confirm_delete else { return; };
     let area = confirm_delete_rect(f.area());
 
@@ -580,6 +580,10 @@ fn render_confirm_delete(f: &mut Frame, app: &App) {
         height: area.height.saturating_sub(2),
     };
 
+    // The two halves of the last line take clicks
+    let yes = Rect { x: inner.x + 2, y: inner.y + 4, width: 24, height: 1 }.intersection(inner);
+    let no = Rect { x: inner.x + 31, y: inner.y + 4, width: 17, height: 1 }.intersection(inner);
+    app.prompt_buttons = Some((yes, no));
     let lines = vec![
         Line::raw(format!("  Delete \"{}\"?", name)),
         Line::raw(""),

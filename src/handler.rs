@@ -687,6 +687,20 @@ pub fn handle_mouse(app: &mut App, ev: MouseEvent) {
         }
         return;
     }
+    if app.confirm_delete.is_some() {
+        if ev.kind == MouseEventKind::Down(MouseButton::Left)
+            && let Some((delete, cancel)) = app.prompt_buttons
+        {
+            let s = app.last_terminal_size;
+            let dialog = crate::ui::confirm_delete_rect(Rect { x: 0, y: 0, width: s.width, height: s.height });
+            if contains(delete, col, row) {
+                actions::permanent_delete(app);
+            } else if contains(cancel, col, row) || !contains(dialog, col, row) {
+                app.confirm_delete = None;
+            }
+        }
+        return;
+    }
     if app.name_prompt.is_some() {
         if ev.kind == MouseEventKind::Down(MouseButton::Left)
             && let Some((create, cancel)) = app.prompt_buttons
