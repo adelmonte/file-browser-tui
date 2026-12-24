@@ -952,6 +952,11 @@ pub fn trash(path: &Path) -> io::Result<PathBuf> {
     let path = std::path::absolute(path)?;
     let meta = fs::symlink_metadata(&path)?;
     let home = home_trash();
+    // Trashed again it got a second name and record, and its own record
+    // was left pointing at nothing
+    if path.starts_with(home.join("files")) {
+        return Err(io::Error::other("already in the trash (Shift+Delete deletes it for good)"));
+    }
     let home_dev = fs::create_dir_all(&home).and_then(|_| fs::metadata(&home)).map(|m| m.dev());
     let (trash_dir, info_path) = if home_dev.is_ok_and(|d| d == meta.dev()) {
         (home, path.clone())
