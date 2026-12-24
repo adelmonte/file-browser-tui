@@ -59,14 +59,16 @@ fn load_svg(path: &Path, target_px: u32, cached: &Path) -> anyhow::Result<Dynami
     static CONVERSIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = CONVERSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = cached.with_extension(format!("{}-{n}.tmp.png", std::process::id()));
-    rasterize_svg(path, target_px, &tmp)?;
+    rasterize_svg(path, target_px, &tmp, false)?;
     std::fs::rename(&tmp, cached)?;
     Ok(image::open(cached)?)
 }
 
-/// Render an SVG to a `px`-square PNG at `out` with rsvg-convert.
-pub fn rasterize_svg(path: &Path, px: u32, out: &Path) -> anyhow::Result<()> {
+/// Render an SVG to a PNG at `out` with rsvg-convert: `px` square (an
+/// icon), or with `keep_aspect` its own shape within that (a drawing).
+pub fn rasterize_svg(path: &Path, px: u32, out: &Path, keep_aspect: bool) -> anyhow::Result<()> {
     let status = Command::new("rsvg-convert")
+        .args(if keep_aspect { &["-a"][..] } else { &[] })
         .args(["-w", &px.to_string(), "-h", &px.to_string(), "-o"])
         .arg(out)
         .arg(path)

@@ -847,6 +847,16 @@ impl App {
         let old = std::mem::replace(&mut self.listing, listing);
         self.remap_indices(&old);
         self.free_space = free;
+        // Files changed since the last listing get new thumbnails
+        if !self.in_archive() {
+            let was: HashMap<&std::path::Path, Option<std::time::SystemTime>> =
+                old.entries.iter().filter(|e| !e.is_dir).map(|e| (e.path.as_path(), e.modified)).collect();
+            for e in &self.listing.entries {
+                if was.get(e.path.as_path()).is_some_and(|m| *m != e.modified) {
+                    self.thumb_cache.forget(&e.path);
+                }
+            }
+        }
     }
 
     /// Mime types are only resolved once per path; restore them so media

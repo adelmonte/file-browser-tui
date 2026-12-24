@@ -237,6 +237,16 @@ impl ThumbCache {
         self.protocols.get_mut(&key)
     }
 
+    /// The file changed: its thumbnail is made again, and one that
+    /// couldn't be made (a download still being written) gets another try.
+    pub fn forget(&mut self, path: &Path) {
+        self.invalidate(path);
+        self.images.pop(path);
+        self.failed.remove(path);
+        self.warmed.remove(path);
+        self.planned = 0;
+    }
+
     pub fn invalidate(&mut self, path: &Path) {
         let keys: Vec<ProtoKey> = self.protocols.iter()
             .filter(|(k, _)| k.0 == path)
@@ -470,8 +480,10 @@ pub(crate) fn generate_or_load_thumb(path: &Path, mime_type: &str) -> anyhow::Re
         }
     };
 
-    save_thumb(&img, &tmp, &uri, src_mtime)?;
-    std::fs::rename(&tmp, &thumb_path)?;
+    if let Err(e) = save_thumb(&img, &tmp, &uri, src_mtime).and_then(|()| Ok(std::fs::rename(&tmp, &thumb_path)?)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     Ok(img)
 }
 
@@ -482,7 +494,10 @@ fn generate(abs: &Path, mime_type: &str, tmp: &Path) -> anyhow::Result<image::Dy
     if mime_type.starts_with("video/") {
         generator::video_thumb(abs, tmp)
     } else if mime_type.starts_with("image/svg") {
-        crate::icons::raster::load_icon(abs, true, 256)
+        // Not through the icon rasterizer: its results are kept by path,
+        // so an edited drawing kept its old picture, and icons are square
+        crate::icons::raster::rasterize_svg(abs, 256, tmp, true)?;
+        Ok(image::open(tmp)?)
     } else if mime_type.starts_with("image/") {
         generator::image_thumb(abs)
     } else if mime_type.starts_with("audio/") {
@@ -507,12 +522,7 @@ fn generate_in_memory(abs: &Path, mime_type: &str) -> anyhow::Result<image::Dyna
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);
     let tmp = dir.join(format!("file-browser-tui-thumb-{}-{seq}.png", std::process::id()));
-    let result = if mime_type.starts_with("image/svg") {
-        // Past the icon rasterizer, whose cache is on disk
-        crate::icons::raster::rasterize_svg(abs, 256, &tmp).and_then(|()| Ok(image::open(&tmp)?))
-    } else {
-        generate(abs, mime_type, &tmp)
-    };
+    let result = generate(abs, mime_type, &tmp);
     let _ = std::fs::remove_file(&tmp);
     result
 }
