@@ -503,6 +503,8 @@ pub fn commit_name_prompt(app: &mut App) {
     let taken = if on_phone { !matches!(crate::phone::stat(&path), Ok(None)) } else { path.symlink_metadata().is_ok() };
     if name.is_empty() || name.contains('/') || name == "." || name == ".." || taken {
         state.invalid = true;
+        let why = if taken { format!("There is already a {name} here") } else { "A name can't be empty, . or .., or contain /".to_string() };
+        app.notify(why);
         return;
     }
     let state_kind_label = match &state.kind {
@@ -522,10 +524,8 @@ pub fn commit_name_prompt(app: &mut App) {
     if let Err(e) = result {
         tracing::error!("create {}: {e}", path.display());
         state.invalid = true;
-        if on_phone {
-            let msg = format!("Couldn't create {name}: {e}");
-            app.notify(msg);
-        }
+        let msg = format!("Couldn't create {name}: {e}");
+        app.notify(msg);
         return;
     }
     app.name_prompt = None;
