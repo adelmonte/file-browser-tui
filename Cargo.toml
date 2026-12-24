@@ -38,6 +38,7 @@ md5 = "0.8.0"
 png = "0.18"
 unicode-width = "0.2"
 base64 = "0.22"
+jpeg-decoder = "0.3"
 zip = { version = "9.3.0", default-features = false, features = ["deflate"] }
 flate2 = "1.1.10"
 toml_edit = "0.22"

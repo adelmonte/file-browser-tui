@@ -273,7 +273,114 @@ pub fn image_thumb(source: &Path) -> anyhow::Result<DynamicImage> {
     if reader.format() == Some(image::ImageFormat::Avif) {
         return image_from_memory(&std::fs::read(source)?);
     }
+    if reader.format() == Some(image::ImageFormat::Jpeg) {
+        let bytes = std::fs::read(source)?;
+        if let Some(img) = jpeg_coarse(&bytes).or_else(|| jpeg_small(&bytes)) {
+            return Ok(img);
+        }
+        return Ok(upright(image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?)?.thumbnail(256, 256));
+    }
     Ok(upright(reader)?.thumbnail(256, 256))
+}
+
+/// The size `thumbnail(256, 256)` makes of an image this size.
+fn thumb_size(width: u32, height: u32) -> (u32, u32) {
+    let ratio = (256.0 / f64::from(width)).min(256.0 / f64::from(height));
+    let size = |n: u32| ((f64::from(n) * ratio).round() as u32).max(1);
+    (size(width), size(height))
+}
+
+/// The top left `src_w`×`src_h` pixels (not whole numbers) of an image,
+/// shrunk to `w`×`h`: each new pixel the average of the area it covers.
+/// A decoder that makes the picture small rounds its size up to whole
+/// pixels or blocks; shrinking all of that to the thumbnail's size would
+/// stretch it, by half a pixel at the far corner.
+fn shrink(img: &DynamicImage, src_w: f64, src_h: f64, w: u32, h: u32) -> DynamicImage {
+    let src = img.to_rgb8();
+    let (sw, sh) = (src.width() as usize, src.height() as usize);
+    let (w, h) = (w as usize, h as usize);
+    // For each new pixel: the old ones it covers, and how much of each
+    let spans = |extent: f64, len: usize, n: usize| -> Vec<Vec<(usize, f32)>> {
+        let extent = extent.clamp(1.0, len as f64);
+        let step = extent / n as f64;
+        (0..n).map(|i| {
+            let (from, to) = (i as f64 * step, ((i + 1) as f64 * step).min(extent));
+            let cover: Vec<(usize, f32)> = (from.floor() as usize..(to.ceil() as usize).min(len))
+                .map(|s| (s, (to.min(s as f64 + 1.0) - from.max(s as f64)).max(0.0) as f32))
+                .collect();
+            let total: f32 = cover.iter().map(|c| c.1).sum::<f32>().max(f32::EPSILON);
+            cover.into_iter().map(|(s, a)| (s, a / total)).collect()
+        }).collect()
+    };
+    let (across, down) = (spans(src_w, sw, w), spans(src_h, sh, h));
+    let raw = src.as_raw();
+    let mut rows = vec![0f32; w * sh * 3];
+    for y in 0..sh {
+        for (x, cover) in across.iter().enumerate() {
+            for &(s, a) in cover {
+                for c in 0..3 {
+                    rows[(y * w + x) * 3 + c] += f32::from(raw[(y * sw + s) * 3 + c]) * a;
+                }
+            }
+        }
+    }
+    let mut out = vec![0u8; w * h * 3];
+    for (y, cover) in down.iter().enumerate() {
+        for x in 0..w {
+            for c in 0..3 {
+                let v: f32 = cover.iter().map(|&(s, a)| rows[(s * w + x) * 3 + c] * a).sum();
+                out[(y * w + x) * 3 + c] = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    DynamicImage::ImageRgb8(image::RgbImage::from_raw(w as u32, h as u32, out).expect("sized above"))
+}
+
+/// A big progressive JPEG's thumbnail from the coarse layer it stores
+/// first (see `jpeg_dc`): about a ninth of the time decoding it whole
+/// takes, for the same picture.
+fn jpeg_coarse(bytes: &[u8]) -> Option<DynamicImage> {
+    // An eighth is still twice the thumbnail's size, as sharp once shrunk
+    // as the whole picture would be
+    let small = super::jpeg_dc::decode(bytes, 4096)?;
+    let (w, h) = thumb_size(small.width, small.height);
+    // Its last blocks reach past the picture's edge: only the part in it
+    let mut img = shrink(&small.image, f64::from(small.width) / 8.0, f64::from(small.height) / 8.0, w, h);
+    if let Some(orientation) = small.orientation {
+        img.apply_orientation(orientation);
+    }
+    Some(img)
+}
+
+/// Any other JPEG's thumbnail, decoded at an eighth, a quarter or half its
+/// size: the smallest that's still about twice the thumbnail. Most of the
+/// work of making pixels (and a full-size photo's worth of memory) is
+/// skipped, and the thumbnail comes out as it would have.
+/// None for what this decoder doesn't do (CMYK, 16 bit): decoded whole.
+fn jpeg_small(bytes: &[u8]) -> Option<DynamicImage> {
+    use jpeg_decoder::PixelFormat;
+    let mut decoder = jpeg_decoder::Decoder::new(bytes);
+    decoder.read_info().ok()?;
+    let full = decoder.info()?;
+    // Smaller than a thumbnail: enlarged the way it always was
+    if full.width.max(full.height) < 256 {
+        return None;
+    }
+    let (thumb_w, thumb_h) = thumb_size(full.width.into(), full.height.into());
+    let (w, h) = decoder.scale(512, 512).ok()?;
+    let pixels = decoder.decode().ok()?;
+    let (w, h) = (w as u32, h as u32);
+    let img = match full.pixel_format {
+        PixelFormat::RGB24 => DynamicImage::ImageRgb8(image::RgbImage::from_raw(w, h, pixels)?),
+        PixelFormat::L8 => DynamicImage::ImageLuma8(image::GrayImage::from_raw(w, h, pixels)?),
+        _ => return None,
+    };
+    let by = f64::from((f32::from(full.width) / w as f32).round().max(1.0));
+    let mut img = shrink(&img, f64::from(full.width) / by, f64::from(full.height) / by, thumb_w, thumb_h);
+    if let Some(orientation) = decoder.exif_data().and_then(image::metadata::Orientation::from_exif_chunk) {
+        img.apply_orientation(orientation);
+    }
+    Some(img)
 }
 
 /// An image file's bytes as a thumbnail, the way up its EXIF orientation says.
@@ -700,6 +807,3 @@ mod tests {
         assert_eq!(resolve_href("OEBPS/", &percent_decode("../images/My%20Cover.jpg")), "images/My Cover.jpg");
     }
 }
-
-
-

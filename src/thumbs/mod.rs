@@ -1,4 +1,5 @@
 pub mod generator;
+mod jpeg_dc;
 
 use std::{
     collections::HashSet,
