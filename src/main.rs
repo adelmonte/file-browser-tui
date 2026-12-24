@@ -40,7 +40,11 @@ use config::Config;
 /// The window was closed (the terminal hangs up) or the app was told to end.
 static HANGUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-extern "C" fn on_hangup(_: nix::libc::c_int) {
+/// The signal that said so, if one did.
+static HANGUP_SIGNAL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+extern "C" fn on_hangup(signal: nix::libc::c_int) {
+    HANGUP_SIGNAL.store(signal, std::sync::atomic::Ordering::Relaxed);
     HANGUP.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -148,6 +152,9 @@ fn main() -> anyhow::Result<()> {
     }
     // Log to file (stdout is occupied by TUI)
     // (one left by another user can't be written: start anyway, without a log)
+    // The run before stays readable: what closed a window is looked for
+    // after opening the next one
+    let _ = std::fs::rename("/tmp/file-browser-tui.log", "/tmp/file-browser-tui.log.1");
     let log_file = std::fs::File::create("/tmp/file-browser-tui.log").or_else(|_| std::fs::File::create("/dev/null"))?;
     tracing_subscriber::fmt()
         .with_writer(log_file)
@@ -306,6 +313,10 @@ fn main() -> anyhow::Result<()> {
     LEAVING.store(true, std::sync::atomic::Ordering::Relaxed);
     let hung_up = HANGUP.load(std::sync::atomic::Ordering::Relaxed);
     if hung_up {
+        match HANGUP_SIGNAL.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => tracing::info!("leaving: the terminal closed its end"),
+            signal => tracing::info!("leaving: signal {signal}"),
+        }
         // Nothing to put back, and nowhere to say so: a message that can't
         // be written would end the program here, before anything is saved
         if let Ok(null) = std::fs::OpenOptions::new().write(true).open("/dev/null") {
