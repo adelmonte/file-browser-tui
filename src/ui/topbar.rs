@@ -151,7 +151,7 @@ pub fn completions_rect(app: &App, term: Rect) -> Option<Rect> {
         return None;
     }
     let anchor = app.topbar_path_rect;
-    let max_show = app.path_completions.len().min(8) as u16;
+    let max_show = app.path_completions.len().min(10) as u16;
     let height = max_show + 2;
     let width = anchor.width.max(20).min(term.width);
     // Drop below the full topbar (not just the content row)
