@@ -150,7 +150,10 @@ impl SearchState {
                 SearchMsg::Done(generation, truncated) if generation == self.generation => {
                     self.running = false;
                     self.truncated = truncated;
+                    // Past the most results shown it's still searching, and
+                    // waiting for it to end by itself held the window up
                     if let Some(mut child) = self.child.take() {
+                        let _ = child.kill();
                         let _ = child.wait();
                     }
                 }
