@@ -2478,6 +2478,12 @@ impl App {
         let new_path = entry.path.with_file_name(name);
         let taken = format!("There is already a {name} here");
         if crate::phone::is_phone(&entry.path) {
+            // It answers one thing at a time: asking now would hold the
+            // window until the file being copied is through
+            if crate::phone::busy() {
+                self.notify("The phone is busy copying: rename when that's done".into());
+                return;
+            }
             if !matches!(crate::phone::stat(&new_path), Ok(None)) {
                 state.invalid = true;
                 self.notify(taken);

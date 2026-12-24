@@ -500,6 +500,10 @@ pub fn commit_name_prompt(app: &mut App) {
     let name = name.as_str();
     let path = state.dest.join(name);
     let on_phone = crate::phone::is_phone(&path);
+    if on_phone && crate::phone::busy() {
+        app.notify("The phone is busy copying: try again when that's done".into());
+        return;
+    }
     let taken = if on_phone { !matches!(crate::phone::stat(&path), Ok(None)) } else { path.symlink_metadata().is_ok() };
     if name.is_empty() || name.contains('/') || name == "." || name == ".." || taken {
         state.invalid = true;
