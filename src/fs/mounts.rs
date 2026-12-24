@@ -390,20 +390,20 @@ pub fn parse_mountinfo() -> anyhow::Result<Vec<DeviceEntry>> {
 
 /// mountinfo escapes space, tab, newline and backslash as octal (\040 etc).
 fn unescape_mountpoint(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
+    let mut out = Vec::with_capacity(raw.len());
     let bytes = raw.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'\\'
             && let (Some(&a), Some(&b), Some(&c)) = (bytes.get(i + 1), bytes.get(i + 2), bytes.get(i + 3))
                 && a.is_ascii_digit() && b.is_ascii_digit() && c.is_ascii_digit() {
-                    let val = (a - b'0') * 64 + (b - b'0') * 8 + (c - b'0');
-                    out.push(val as char);
+                    let val = (a - b'0') as u32 * 64 + (b - b'0') as u32 * 8 + (c - b'0') as u32;
+                    out.push(val as u8);
                     i += 4;
                     continue;
                 }
-        out.push(bytes[i] as char);
+        out.push(bytes[i]);
         i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
