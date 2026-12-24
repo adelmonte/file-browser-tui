@@ -1819,8 +1819,8 @@ impl App {
         }
 
         // Thumbnails: what's on screen, then a couple of screens around it
-        // (nearest first, more below than above), then the visible
-        // folders' first items
+        // (nearest first, more below than above), then the rest of the
+        // folder and the visible folders' first items
         let entries = &self.listing.entries;
         let page = end - start;
         let media = |i: usize| {
@@ -1836,6 +1836,21 @@ impl App {
             for i in below.by_ref().take(2).chain(above.next()) {
                 if let Some((p, m)) = media(i) {
                     jobs.push((p, m, crate::thumbs::Priority::Ahead));
+                }
+            }
+        }
+        // Then the rest of the folder, nearest first, for the disk cache
+        // only: scrolling a long folder meets thumbnails already made
+        // instead of waiting on each screen's worth
+        let far_below = (end + page * 2).min(entries.len())..entries.len();
+        let far_above = (0..start.saturating_sub(page)).rev();
+        let (mut far_below, mut far_above) = (far_below.peekable(), far_above.peekable());
+        let mut rest = 0;
+        while rest < 3000 && (far_below.peek().is_some() || far_above.peek().is_some()) {
+            for i in far_below.by_ref().take(2).chain(far_above.next()) {
+                rest += 1;
+                if let Some((p, m)) = media(i) {
+                    jobs.push((p, m, crate::thumbs::Priority::Depth));
                 }
             }
         }

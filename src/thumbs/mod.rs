@@ -28,7 +28,8 @@ pub enum Priority {
     Visible,
     /// Just past the screen, for scrolling.
     Ahead,
-    /// In a folder on screen, for opening it; made for the disk cache only.
+    /// Further off in this folder, or in a folder on screen for opening
+    /// it; made for the disk cache only.
     Depth,
 }
 
