@@ -35,6 +35,7 @@ pub fn render_details(f: &mut Frame, app: &mut App, area: Rect) {
     } else {
         None
     };
+    let drop_target = crate::ui::grid::drop_target(app);
     let header_style = Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD);
     // Clickable headers; the active sort column shows its direction
     let arrow = if app.sort.ascending { " \u{25b4}" } else { " \u{25be}" };
@@ -101,13 +102,15 @@ pub fn render_details(f: &mut Frame, app: &mut App, area: Rect) {
             let is_selected = app.selection == Some(i) || app.multi_selection.contains(&i);
             let row_style = if is_selected {
                 Style::default().bg(theme::selection()).fg(theme::text_strong())
+            } else if drop_target == Some(i) {
+                Style::default().bg(theme::rgb(theme::get().drop_target)).fg(theme::drop_target_text())
             } else if hovered == Some(i) {
                 Style::default().bg(theme::hover())
             } else {
                 Style::default()
             };
             let row_style = if app.is_faded(&e.path) { row_style.add_modifier(Modifier::DIM) } else { row_style };
-            let muted = if is_selected { Style::default() } else { Style::default().fg(theme::muted()) };
+            let muted = if is_selected || drop_target == Some(i) { Style::default() } else { Style::default().fg(theme::muted()) };
 
             Row::new(vec![
                 Cell::from(name),
@@ -135,6 +138,9 @@ pub fn render_details(f: &mut Frame, app: &mut App, area: Rect) {
         .column_spacing(2);
 
     f.render_widget(table, area);
+    if app.listing.entries.is_empty() {
+        crate::ui::grid::draw_empty_note(f, app, Rect { y: area.y + 2, height: area.height.saturating_sub(2), ..area });
+    }
 
     // Group headers: the label, then a rule across the row
     for (row, line) in lines.iter().enumerate() {
@@ -168,6 +174,8 @@ pub fn render_details(f: &mut Frame, app: &mut App, area: Rect) {
         let is_selected = app.selection == Some(i) || app.multi_selection.contains(&i);
         let bg = if is_selected {
             Some(theme::get().selection)
+        } else if drop_target == Some(i) {
+            Some(theme::get().drop_target)
         } else if hovered == Some(i) {
             Some(theme::get().hover)
         } else {

@@ -71,14 +71,11 @@ pub fn render_grid(f: &mut Frame, app: &mut App, area: Rect) {
     app.grid_cols = cols;
     app.grid_area = area;
     app.grid_pitch = pitch;
-    let item_off = (pitch - cell_w) / 2;
+    let item_off = pitch.saturating_sub(cell_w) / 2;
 
     let entries_len = app.listing.entries.len();
     if entries_len == 0 {
-        f.render_widget(
-            Paragraph::new("Folder is empty").style(Style::default().fg(theme::muted())),
-            Rect { x: area.x + 1, y: area.y + 1, width: area.width.saturating_sub(2), height: 1 },
-        );
+        draw_empty_note(f, app, Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area });
         return;
     }
 
@@ -377,10 +374,7 @@ fn draw_cell(buf: &mut Buffer, app: &mut App, entry_idx: usize, cell_rect: Rect,
         DragState::Armed { item_idx, .. } | DragState::Dragging { item_idx, .. }
         if *item_idx == entry_idx
     );
-    let is_drag_target = matches!(&app.drag_state,
-        DragState::Dragging { hover_target: Some(t), .. }
-        if *t == entry_idx
-    ) || app.dnd.hover_entry == Some(entry_idx);
+    let is_drag_target = drop_target(app) == Some(entry_idx);
     let is_cut = app.clipboard.as_ref()
         .map(|c| c.op == ClipOp::Cut
             && c.paths.contains(&app.listing.entries[entry_idx].path))
@@ -587,6 +581,30 @@ fn lines_to_text_styled_centered<'a>(lines: &'a [String], style: Style, col_widt
     lines.iter()
         .map(|l| Line::styled(center_line(l, col_width), style))
         .collect::<Vec<_>>().into()
+}
+
+/// The folder a drag is over: one of ours, or one from another program.
+pub fn drop_target(app: &App) -> Option<usize> {
+    match &app.drag_state {
+        DragState::Dragging { hover_target: Some(t), .. } => Some(*t),
+        _ => app.dnd.hover_entry,
+    }
+}
+
+/// What an empty view says, on the first row of `area`.
+pub fn draw_empty_note(f: &mut Frame, app: &App, area: Rect) {
+    if area.height == 0 {
+        return;
+    }
+    let note = match app.search.as_ref().filter(|s| s.has_query()) {
+        Some(s) if s.running => "Searching\u{2026}",
+        Some(_) => "Nothing found",
+        None => "Folder is empty",
+    };
+    f.render_widget(
+        Paragraph::new(note).style(Style::default().fg(theme::muted())),
+        Rect { x: area.x + 1, width: area.width.saturating_sub(2), height: 1, ..area },
+    );
 }
 
 pub fn file_placeholder_icon_pub(ext: &str) -> &'static str {

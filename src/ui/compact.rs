@@ -22,6 +22,11 @@ pub fn render_compact(f: &mut Frame, app: &mut App, area: Rect) {
     app.grid_area = area;
 
     let entries_len = app.listing.entries.len();
+    if entries_len == 0 {
+        crate::ui::grid::draw_empty_note(f, app, Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area });
+        return;
+    }
+    let drop_target = crate::ui::grid::drop_target(app);
     let rows_visible = (area.height / COMPACT_CELL_H + 2) as usize;
 
     for row_idx in 0..rows_visible {
@@ -54,6 +59,8 @@ pub fn render_compact(f: &mut Frame, app: &mut App, area: Rect) {
 
             let style = if is_selected {
                 Style::default().bg(theme::selection()).fg(theme::text_strong())
+            } else if drop_target == Some(entry_idx) {
+                Style::default().bg(theme::rgb(theme::get().drop_target)).fg(theme::drop_target_text())
             } else {
                 Style::default()
             };
