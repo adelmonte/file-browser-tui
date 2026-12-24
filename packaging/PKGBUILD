@@ -27,7 +27,7 @@ optdepends=(
 )
 install=file-browser-tui.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('72fa8297e2c897e25aafc0c88b8ec4a1c0fef6f707db5a9614f19c0854693b48')
+sha256sums=('c5b62dcc8f0e527c81fc649fc2254be289d3d9b5a58856b2aceda2556ddc405a')
 
 prepare() {
     cd "$pkgname-$pkgver"
