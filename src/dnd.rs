@@ -243,11 +243,18 @@ pub fn perform(app: &mut App, op: DropOp) {
     let paths: Vec<PathBuf> = paths.into_iter().filter(|src| *src != dest && !dest.starts_with(src)).collect();
     match op {
         DropOp::Link => {
+            let mut failed = None;
             for src in paths {
-                if let Some(name) = src.file_name() {
-                    let _ = std::os::unix::fs::symlink(&src, crate::fileops::free_name(&dest.join(name)));
+                if let Some(name) = src.file_name()
+                    && let Err(e) = std::os::unix::fs::symlink(&src, crate::fileops::free_name(&dest.join(name)))
+                {
+                    failed = Some(format!("Couldn't link {}: {e}", name.to_string_lossy()));
                 }
             }
+            if let Some(why) = failed {
+                app.notify(why);
+            }
+            app.reload_dir();
         }
         DropOp::Move => app.fileops.move_to(paths, &dest),
         DropOp::Copy => app.fileops.copy(paths, &dest),
@@ -257,6 +264,10 @@ pub fn perform(app: &mut App, op: DropOp) {
 /// The terminal saw a drag gesture at this cell: offer the item under it
 /// (with the rest of the selection if it's part of it).
 fn start_drag(app: &mut App, col: u16, row: u16) {
+    // Not what's under a menu or dialog, nor a name being edited
+    if app.overlay_open() || app.rename_state.is_some() {
+        return;
+    }
     let Some(idx) = crate::handler::hit_test(app, col, row) else { return; };
     let paths = app.drag_paths(idx);
     if paths.is_empty() {
