@@ -35,10 +35,10 @@ pub fn render_pickbar(f: &mut Frame, app: &mut App, area: Rect) {
     };
     let input = theme::get().input;
     if has_filter {
-        crate::ui::pill(f, app, 26, filter_rect, &filter_label, Some(input), Style::default().fg(theme::text()));
+        crate::ui::pill(f, app, 19, filter_rect, &filter_label, Some(input), Style::default().fg(theme::text()));
     }
-    crate::ui::pill(f, app, 24, accept_rect, &accept, Some(theme::get().selection), Style::default().fg(theme::text_strong()).add_modifier(Modifier::BOLD));
-    crate::ui::pill(f, app, 25, cancel_rect, "Cancel", Some(input), Style::default().fg(theme::text()));
+    crate::ui::pill(f, app, 17, accept_rect, &accept, Some(theme::get().selection), Style::default().fg(theme::text_strong()).add_modifier(Modifier::BOLD));
+    crate::ui::pill(f, app, 18, cancel_rect, "Cancel", Some(input), Style::default().fg(theme::text()));
     let Some(p) = &app.pick else { return; };
 
     let left = area.x + 2;

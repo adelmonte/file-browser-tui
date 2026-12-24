@@ -84,7 +84,8 @@ pub fn render_searchbar(f: &mut Frame, app: &mut App, area: Rect) {
         } else {
             (None, Style::default().fg(theme::text()))
         };
-        crate::ui::pill(f, app, 20 + i as u32, rect, label, fill, style);
+        // (20 and up are a menu's separators)
+        crate::ui::pill(f, app, 13 + i as u32, rect, label, fill, style);
     }
     let icon_rect = Rect { width: 2.min(field.width), ..field };
     let text_rect = Rect { x: field.x + 3, width: field.width.saturating_sub(3), ..field };
