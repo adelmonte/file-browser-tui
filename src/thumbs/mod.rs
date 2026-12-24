@@ -54,6 +54,8 @@ type ProtoKey = (PathBuf, u16, u16, Option<(u8, u8, u8)>, bool);
 pub struct ThumbCache {
     images: LruCache<PathBuf, image::DynamicImage>,
     protocols: LruCache<ProtoKey, StatefulProtocol>,
+    /// The same for kitty (see `icons::stage`).
+    staged: crate::icons::stage::Stage,
     shared: Shared,
     rx_image: mpsc::Receiver<ThumbReady>,
     /// Queued or being made.
@@ -123,6 +125,7 @@ impl ThumbCache {
             // A few screens' worth: what's shown plus what's ahead
             images: LruCache::new(NonZeroUsize::new(600).unwrap()),
             protocols: LruCache::new(NonZeroUsize::new(300).unwrap()),
+            staged: crate::icons::stage::Stage::new(300),
             shared,
             rx_image,
             pending: HashSet::new(),
@@ -135,7 +138,7 @@ impl ThumbCache {
 
     /// Whether thumbnails on screen are still being made.
     pub fn loading(&self) -> bool {
-        !self.pending_visible.is_empty()
+        !self.pending_visible.is_empty() || self.staged.busy()
     }
 
     /// Show an icon for this path instead of a thumbnail (a file in an
@@ -237,6 +240,12 @@ impl ThumbCache {
         self.protocols.get_mut(&key)
     }
 
+    /// The item's thumbnail for kitty (see `icons::stage::Stage::get`).
+    pub fn staged(&mut self, font: ratatui_image::FontSize, path: &Path, cols: u16, rows: u16, dim: bool, later: bool) -> crate::icons::stage::Look<'_> {
+        let images = &mut self.images;
+        self.staged.get((path.to_path_buf(), cols, rows, dim), later, font, THUMB_FIT, || images.get(path).map(|i| std::sync::Arc::new(i.clone())))
+    }
+
     /// The file changed: its thumbnail is made again, and one that
     /// couldn't be made (a download still being written) gets another try.
     pub fn forget(&mut self, path: &Path) {
@@ -255,10 +264,12 @@ impl ThumbCache {
         for k in keys {
             self.protocols.pop(&k);
         }
+        self.staged.invalidate(path);
     }
 
     pub fn clear_protocols(&mut self) {
         self.protocols.clear();
+        self.staged.clear();
     }
 }
 

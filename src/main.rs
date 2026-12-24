@@ -217,6 +217,11 @@ fn main() -> anyhow::Result<()> {
         launched.elapsed()
     );
 
+    if picker.protocol_type() == ratatui_image::picker::ProtocolType::Kitty {
+        ui::kitty::clean_stale_shm();
+        ui::kitty::probe_shared_memory();
+    }
+
     // Background event channels
     let (dir_tx, dir_rx) = mpsc::channel();
     let (mount_tx, mount_rx) = mpsc::channel();

@@ -1,3 +1,4 @@
+pub mod stage;
 pub mod catalog;
 pub mod folder_preview;
 mod theme;
@@ -86,7 +87,18 @@ pub fn fit_to_cells(
     bg: Option<(u8, u8, u8)>,
     fit: Fit,
 ) -> image::DynamicImage {
-    let font = picker.font_size();
+    fit_to_font(img, picker.font_size(), cols, rows, bg, fit)
+}
+
+/// `fit_to_cells` for a font size (what a worker thread has).
+pub fn fit_to_font(
+    img: &image::DynamicImage,
+    font: ratatui_image::FontSize,
+    cols: u16,
+    rows: u16,
+    bg: Option<(u8, u8, u8)>,
+    fit: Fit,
+) -> image::DynamicImage {
     let (box_w, box_h) = (
         (cols as u32 * font.width as u32).max(1),
         (rows as u32 * font.height as u32).max(1),
@@ -150,6 +162,8 @@ pub struct IconCache {
     /// Resolved mime types; independent of icon size, so survives `clear`.
     mimes: LruCache<PathBuf, Option<String>>,
     protocols: LruCache<ProtoKey, StatefulProtocol>,
+    /// The same for kitty, which takes them our own way (see `stage`).
+    staged: stage::Stage,
     tx_work: mpsc::SyncSender<IconRequest>,
     /// Low priority: icons for folders not open yet (see `prefetch`).
     tx_prefetch: mpsc::SyncSender<IconRequest>,
@@ -300,6 +314,7 @@ impl IconCache {
             // Plain icons are shared rasters, so many entries cost little
             images: LruCache::new(NonZeroUsize::new(5000).unwrap()),
             protocols: LruCache::new(NonZeroUsize::new(500).unwrap()),
+            staged: stage::Stage::new(500),
             mimes: LruCache::new(NonZeroUsize::new(20_000).unwrap()),
             tx_work,
             tx_prefetch,
@@ -346,7 +361,7 @@ impl IconCache {
 
     /// Whether requested icons are still loading (prefetches aside).
     pub fn loading(&self) -> bool {
-        !self.pending.is_empty()
+        !self.pending.is_empty() || self.staged.busy()
     }
 
     /// Mime type from a previous resolution of this path, if any.
@@ -407,6 +422,12 @@ impl IconCache {
         self.protocols.get_mut(&key)
     }
 
+    /// The item's image for kitty (see `stage::Stage::get`).
+    pub fn staged(&mut self, font: ratatui_image::FontSize, path: &Path, cols: u16, rows: u16, dim: bool, later: bool) -> stage::Look<'_> {
+        let images = &mut self.images;
+        self.staged.get((path.to_path_buf(), cols, rows, dim), later, font, self.fit, || images.get(path)?.clone())
+    }
+
     /// The loaded image for a path fitted to `cols`×`rows` cells, transparent
     /// around it, as `get_mut` would draw it.
     pub fn fitted(&self, picker: &Picker, path: &Path, cols: u16, rows: u16) -> Option<image::DynamicImage> {
@@ -428,6 +449,7 @@ impl IconCache {
         for k in keys {
             self.protocols.pop(&k);
         }
+        self.staged.invalidate(path);
     }
 
     /// Drop one path's icon so the next request loads it afresh (its
@@ -449,6 +471,7 @@ impl IconCache {
         self.forgotten.clear();
         self.images.clear();
         self.protocols.clear();
+        self.staged.clear();
         self.pending.clear();
         self.prefetch_pending.clear();
         self.previews.clear();
@@ -457,6 +480,7 @@ impl IconCache {
     /// Clear only encoded protocols, keeping raw images (e.g. terminal resize).
     pub fn clear_protocols(&mut self) {
         self.protocols.clear();
+        self.staged.clear();
     }
 }
 

@@ -18,6 +18,7 @@ pub fn delete_at(out: &mut impl Write, rects: &[Rect]) -> std::io::Result<()> {
 }
 
 /// The image id in a transmission (`\x1b_G...,i=123,...`).
+#[cfg(test)]
 pub fn image_id(transmit: &str) -> Option<u32> {
     let start = transmit.find("\x1b_G")? + 3;
     let keys = &transmit[start..transmit[start..].find(';').map_or(transmit.len(), |e| start + e)];
@@ -84,6 +85,167 @@ pub fn centered_width(chars: usize, rows: u16) -> u16 {
     let (full, rest) = (chars / per, chars % per);
     let last = if rest == 0 { 0 } else { (rest as u16 + 1).div_ceil(rows) * rows };
     full as u16 * 7 * rows + last
+}
+
+/// An image kitty shows through unicode placeholders: its id, and the
+/// message that gives kitty the pixels, until that's been sent.
+pub struct Staged {
+    pub id: u32,
+    /// Bytes of pixels kitty holds for it.
+    pub bytes: usize,
+    transmit: Option<String>,
+    /// The shared memory the pixels wait in until kitty takes them.
+    shm: Option<std::path::PathBuf>,
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        // Never sent: kitty won't be removing the pixels, so we do
+        if self.transmit.is_some() && let Some(shm) = &self.shm {
+            let _ = std::fs::remove_file(shm);
+        }
+    }
+}
+
+/// Whether kitty takes pixels from shared memory: it said so at startup
+/// (see `probe_shared_memory`).
+static SHARES_MEMORY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Ask kitty whether it can read an image we leave in shared memory. It
+/// can't over ssh or from inside a container, and other terminals speaking
+/// its protocol may not at all; only a yes turns it on.
+/// FILE_BROWSER_TUI_NO_SHM=1 keeps it off. Call in raw mode, before
+/// events are read.
+pub fn probe_shared_memory() {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use std::os::fd::AsFd;
+    if std::env::var_os("FILE_BROWSER_TUI_NO_SHM").is_some_and(|v| !v.is_empty()) {
+        return;
+    }
+    let name = format!("{SHM_PREFIX}{}-probe", std::process::id());
+    let path = std::path::Path::new(SHM_DIR).join(&name);
+    if std::fs::write(&path, [0u8; 4]).is_err() {
+        return;
+    }
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, format!("/{name}"));
+    // The device attributes answer comes last, from any terminal
+    let mut out = std::io::stdout();
+    let asked = write!(out, "\x1b_Gi=31,a=q,t=s,f=32,s=1,v=1;{b64}\x1b\\\x1b[c").and_then(|_| out.flush());
+    let mut answer = Vec::new();
+    let stdin = std::io::stdin();
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while asked.is_ok() && std::time::Instant::now() < until {
+        let mut fds = [PollFd::new(stdin.as_fd(), PollFlags::POLLIN)];
+        if !matches!(poll(&mut fds, PollTimeout::from(50u8)), Ok(n) if n > 0) {
+            continue;
+        }
+        let mut buf = [0u8; 256];
+        match nix::unistd::read(stdin.as_fd(), &mut buf) {
+            Ok(n) if n > 0 => answer.extend_from_slice(&buf[..n]),
+            _ => break,
+        }
+        let attrs = answer.windows(3).position(|w| w == b"\x1b[?");
+        if attrs.is_some_and(|at| answer[at..].contains(&b'c')) {
+            break;
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+    let ok = answer.windows(9).any(|w| w == b"Gi=31;OK\x1b");
+    SHARES_MEMORY.store(ok, std::sync::atomic::Ordering::Relaxed);
+    tracing::info!("images go to kitty {}", if ok { "through shared memory" } else { "as text" });
+}
+
+fn shares_memory() -> bool {
+    SHARES_MEMORY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+const SHM_DIR: &str = "/dev/shm";
+const SHM_PREFIX: &str = "file-browser-tui-";
+
+/// Remove pixels left in shared memory by instances that are gone (one
+/// that crashed between writing an image and kitty taking it).
+pub fn clean_stale_shm() {
+    let Ok(dir) = std::fs::read_dir(SHM_DIR) else { return; };
+    for entry in dir.flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(SHM_PREFIX)) else { continue; };
+        let pid = rest.split('-').next().unwrap_or_default();
+        if !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) && !std::path::Path::new("/proc").join(pid).exists() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Get an image ready for kitty: an id, and the message handing over its
+/// pixels. The pixels go into shared memory for kitty to pick up (it
+/// removes them once read), so the message is a few dozen bytes; as text
+/// through the terminal, an icon-sized picture is about 180 KB, a row of
+/// them most of a megabyte that both ends stall on while scrolling. Where
+/// kitty can't see our shared memory they go as text, as before.
+pub fn stage(img: &image::RgbaImage) -> Staged {
+    use std::fmt::Write as _;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    // Ids of our own, clear of the underlays' and the sidebar's (0x00F...)
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let id = 0x5A00_0000 | (n % 0x00FF_FFFF + 1);
+    let (w, h) = (img.width(), img.height());
+    let pixels = img.as_raw();
+    let head = format!("\x1b_Gq=2,i={id},a=T,U=1,f=32,s={w},v={h}");
+
+    if shares_memory() {
+        let name = format!("{SHM_PREFIX}{}-{n}", std::process::id());
+        let path = std::path::Path::new(SHM_DIR).join(&name);
+        let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)
+            .and_then(|mut f| f.write_all(pixels));
+        match written {
+            Ok(()) => {
+                let name = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, format!("/{name}"));
+                return Staged { id, bytes: pixels.len(), transmit: Some(format!("{head},t=s;{name}\x1b\\")), shm: Some(path) };
+            }
+            Err(e) => {
+                tracing::warn!("shared memory {}: {e}", path.display());
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+
+    let mut out = String::with_capacity(pixels.len() / 3 * 4 + pixels.len() / 3072 * 16 + 64);
+    let chunks = pixels.chunks(3072);
+    let last = chunks.len().saturating_sub(1);
+    for (i, chunk) in chunks.enumerate() {
+        let more = u8::from(i < last);
+        if i == 0 {
+            let _ = write!(out, "{head},t=d,m={more};");
+        } else {
+            let _ = write!(out, "\x1b_Gq=2,m={more};");
+        }
+        base64::Engine::encode_string(&base64::engine::general_purpose::STANDARD, chunk, &mut out);
+        out.push_str("\x1b\\");
+    }
+    Staged { id, bytes: pixels.len(), transmit: Some(out), shm: None }
+}
+
+impl Staged {
+    /// Fill `rect` with the image's placeholder cells. Returns the message
+    /// to send kitty first, the first time.
+    pub fn render(&mut self, rect: Rect, buf: &mut Buffer) -> Option<String> {
+        let [extra, r, g, b] = self.id.to_be_bytes();
+        let extra = DIACRITICS[extra as usize];
+        for dy in 0..rect.height.min(DIACRITICS.len() as u16) {
+            let row = DIACRITICS[dy as usize];
+            for dx in 0..rect.width.min(DIACRITICS.len() as u16) {
+                let Some(cell) = buf.cell_mut((rect.x + dx, rect.y + dy)) else { continue; };
+                let col = DIACRITICS[dx as usize];
+                // As `split_placeholder_rows` writes them
+                cell.set_symbol(&format!("\x1b[38;2;{r};{g};{b}m{PLACEHOLDER}{row}{col}{extra}\x1b[39m"))
+                    .set_fg(Color::Reset)
+                    .set_diff_option(CellDiffOption::ForcedWidth(std::num::NonZeroU16::MIN));
+            }
+        }
+        self.transmit.take()
+    }
 }
 
 pub fn delete_all(out: &mut impl Write) -> std::io::Result<()> {
@@ -177,6 +339,42 @@ static DIACRITICS: [char; 297] = [
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn staged_cells_match_the_librarys() {
+        use ratatui::widgets::StatefulWidget;
+        let rect = Rect { x: 2, y: 1, width: 4, height: 3 };
+        let img = image::RgbaImage::from_pixel(40, 60, image::Rgba([9, 9, 9, 255]));
+        let mut ours = Buffer::empty(Rect { x: 0, y: 0, width: 10, height: 6 });
+        let mut staged = stage(&img);
+        let sent = staged.render(rect, &mut ours).expect("sent the first time");
+        assert_eq!(image_id(&sent), Some(staged.id));
+        assert!(staged.render(rect, &mut ours).is_none());
+
+        // The library's cells for an image with the same id
+        let mut picker = ratatui_image::picker::Picker::halfblocks();
+        picker.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+        let mut theirs = Buffer::empty(*ours.area());
+        let mut proto = picker.new_resize_protocol(image::DynamicImage::ImageRgba8(img));
+        ratatui_image::StatefulImage::new().render(rect, &mut theirs, &mut proto);
+        let mut transmits = Vec::new();
+        split_placeholder_rows(&mut theirs, rect, &mut transmits);
+        let their_id = image_id(&transmits[0]).unwrap();
+        let [e, r, g, b] = their_id.to_be_bytes();
+        let [oe, or, og, ob] = staged.id.to_be_bytes();
+        for p in rect.positions() {
+            let want = theirs[p].symbol()
+                .replace(&format!("\x1b[38;2;{r};{g};{b}m"), &format!("\x1b[38;2;{or};{og};{ob}m"));
+            let want = match want.char_indices().rev().nth(5) {
+                // The id's fourth byte is the diacritic before the color reset
+                Some((i, c)) if c == DIACRITICS[e as usize] => format!("{}{}{}", &want[..i], DIACRITICS[oe as usize], &want[i + c.len_utf8()..]),
+                _ => want,
+            };
+            assert_eq!(ours[p].symbol(), want, "cell {p:?}");
+        }
+    }
+
     #[test]
     fn image_id_from_transmission() {
         assert_eq!(super::image_id("\x1b_Gq=2,i=487046015,a=T,U=1,f=32,m=1;AAAA"), Some(487046015));
