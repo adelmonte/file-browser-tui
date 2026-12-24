@@ -171,6 +171,7 @@ per_view! {
     grid_cols: u16,
     icon_bands: Vec<IconBand>,
     icon_layout_key: (u16, u16, bool, SortField, u64),
+    details_key: (u64, SortField, bool),
     listing_gen: u64,
     icon_groups: bool,
     grid_area: Rect,
@@ -390,6 +391,9 @@ pub struct App {
     /// What `icon_bands` was laid out for: (columns, cell height, grouped,
     /// sort field, listing generation).
     icon_layout_key: (u16, u16, bool, SortField, u64),
+    /// What `details_rows` was laid out for: (listing generation, sort
+    /// field, grouped).
+    details_key: (u64, SortField, bool),
     /// Bumped whenever the listing is replaced.
     listing_gen: u64,
     /// Folder changes are relisted on a thread: a network folder being
@@ -686,6 +690,7 @@ impl App {
             grid_cols: 8,
             icon_bands: Vec::new(),
             icon_layout_key: (0, 0, false, SortField::Name, u64::MAX),
+            details_key: (u64::MAX, SortField::Name, false),
             listing_gen: 0,
             icon_groups: false,
             grid_area: Rect::default(),
@@ -1269,6 +1274,7 @@ impl App {
             grid_cols: self.grid_cols,
             icon_bands: Vec::new(),
             icon_layout_key: (0, 0, false, SortField::Name, u64::MAX),
+            details_key: (u64::MAX, SortField::Name, false),
             listing_gen: 0,
             icon_groups: self.icon_groups,
             grid_area: self.grid_area,
@@ -1585,6 +1591,24 @@ impl App {
             push_rows(&mut bands, &mut y, 0, n);
         }
         self.icon_bands = bands;
+    }
+
+    /// Lay out the Details view's lines: the entries, under group headers
+    /// with groups. Kept until the listing or the grouping changes, except
+    /// by type, where a file's group can change as its type is worked out.
+    pub fn layout_details(&mut self) {
+        use crate::ui::groups::{self, DRow};
+        let grouped = self.grouped();
+        let key = (self.listing_gen, self.sort.field, grouped);
+        if key == self.details_key && !(grouped && self.sort.field == SortField::Type) {
+            return;
+        }
+        self.details_key = key;
+        self.details_rows = if grouped {
+            groups::rows(&self.listing.entries, self.sort.field)
+        } else {
+            (0..self.listing.entries.len()).map(DRow::Entry).collect()
+        };
     }
 
     /// Height of the whole Icons view content, in terminal rows.
@@ -2404,6 +2428,9 @@ impl App {
             ViewMode::Icons => (self.grid_area.height / self.cell_h).max(1) as usize,
         };
         let cols = self.grid_cols.max(1) as usize;
+        if self.view_mode == ViewMode::Details {
+            self.layout_details();
+        }
         if let Some(idx) = self.selection {
             let row = match self.view_mode {
                 ViewMode::Details => self.details_line(idx),

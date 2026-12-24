@@ -20,6 +20,7 @@ pub fn render_compact(f: &mut Frame, app: &mut App, area: Rect) {
     let cols = (area.width / compact_cell_w()).max(1);
     app.grid_cols = cols;
     app.grid_area = area;
+    app.reveal_after_layout();
 
     let entries_len = app.listing.entries.len();
     if entries_len == 0 {

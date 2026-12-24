@@ -8,7 +8,7 @@ use ratatui::{
 };
 
 use crate::app::{App, SortField};
-use crate::ui::{groups::{self, DRow}, theme};
+use crate::ui::{groups::DRow, theme};
 
 pub fn render_details(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_widget(Block::default(), area);
@@ -24,11 +24,8 @@ pub fn render_details(f: &mut Frame, app: &mut App, area: Rect) {
     app.grid_area = area;
 
     let searching = app.search.as_ref().is_some_and(|s| s.has_query());
-    app.details_rows = if app.grouped() {
-        groups::rows(&app.listing.entries, app.sort.field)
-    } else {
-        (0..app.listing.entries.len()).map(DRow::Entry).collect()
-    };
+    app.layout_details();
+    app.reveal_after_layout();
     let hovered = if app.menu.is_none() {
         app.mouse_pos.and_then(|(_, r)| crate::ui::grid::details_row_at_pos(r, area, app.scroll_offset, &app.details_rows))
             .filter(|_| app.mouse_pos.is_some_and(|(c, _)| c >= area.x && c < area.right()))
