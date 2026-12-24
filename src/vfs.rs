@@ -455,6 +455,23 @@ fn unpack_member(archive: &Path, inner: &Path) -> Result<PathBuf, String> {
     if target.exists() || target.is_symlink() { Ok(target) } else { Err(format!("{} isn't in the archive", inner.display())) }
 }
 
+/// Whether a folder between `root` and `dest` is a symlink.
+fn through_link(root: &Path, dest: &Path) -> bool {
+    let Ok(rel) = dest.strip_prefix(root) else { return true; };
+    let mut at = root.to_path_buf();
+    let mut parts = rel.components().peekable();
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            break;
+        }
+        at.push(part);
+        if at.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Unpack the members at or under `inner` ("" for all) into `root`.
 fn unpack(archive: &Path, inner: &Path, root: &Path) -> Result<(), String> {
     let mut r = Reader::open(archive)?;
@@ -467,6 +484,12 @@ fn unpack(archive: &Path, inner: &Path, root: &Path) -> Result<(), String> {
         }
         let dest = root.join(&path);
         let kind = unsafe { ffi::archive_entry_filetype(e) } & ffi::IFMT;
+        // Under a link the archive itself made, it would land wherever the
+        // link points, outside the folder being unpacked into
+        if through_link(root, &dest) {
+            r.skip();
+            continue;
+        }
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -572,6 +595,18 @@ mod tests {
         assert_eq!(materialize(&deep).unwrap(), at);
         assert_eq!(std::fs::read_to_string(&at).unwrap(), "deep");
         assert!(std::fs::read_to_string(materialize(&inner).unwrap()).is_err(), "the inner zip itself, as a file");
+
+        // A member under a link the archive made stays out of where it points
+        std::fs::create_dir_all(d.join("outside")).unwrap();
+        std::fs::create_dir_all(d.join("link1/d")).unwrap();
+        std::os::unix::fs::symlink(d.join("outside"), d.join("link1/d/x")).unwrap();
+        std::fs::create_dir_all(d.join("link2/d/x")).unwrap();
+        std::fs::write(d.join("link2/d/x/evil"), "x").unwrap();
+        let tar = |args: &[&str]| assert!(std::process::Command::new("bsdtar").current_dir(&d).args(args).status().unwrap().success());
+        tar(&["-cf", "link.tar", "-C", "link1", "d"]);
+        tar(&["-rf", "link.tar", "-C", "link2", "d/x/evil"]);
+        let _ = materialize(&d.join("link.tar/d"));
+        assert!(!d.join("outside/evil").exists());
 
         assert_eq!(clean(Path::new("../../etc/passwd")), None);
         assert_eq!(clean(Path::new("./a/./b")), Some(PathBuf::from("a/b")));
