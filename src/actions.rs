@@ -667,23 +667,39 @@ fn create_new(app: &mut App, is_dir: bool) {
     open_name_prompt(app, kind, &cwd, name);
 }
 
+/// Compress the clicked item, or the whole selection it's part of, into an
+/// archive beside it: named after the item, or after the folder for several.
 fn compress(app: &mut App, target: MenuTarget, targz: bool) {
-    let Some(src) = target_path(app, target) else { return; };
-    let Some(parent) = src.parent().map(|p| p.to_path_buf()) else { return; };
+    let sources = action_paths(app, target);
+    let Some(parent) = sources.first().and_then(|s| s.parent()).map(Path::to_path_buf) else { return; };
     if app.refuse_read_only(&parent) {
         return;
     }
-    let Some(name) = src.file_name().map(|n| n.to_string_lossy().to_string()) else { return; };
-
-    if targz {
-        let out = unique_name(&parent, &format!("{name}.tar.gz"));
-        crate::launch::detach(Command::new("tar")
-            .args(["-czf", out.to_string_lossy().as_ref(), "-C", parent.to_string_lossy().as_ref(), &name]));
+    let names: Vec<std::ffi::OsString> = sources.iter()
+        .filter(|s| s.parent() == Some(parent.as_path()))
+        .filter_map(|s| s.file_name().map(|n| n.to_os_string()))
+        .collect();
+    let stem = match names.as_slice() {
+        [] => return,
+        [one] => one.to_string_lossy().into_owned(),
+        _ => parent.file_name().map_or_else(|| "Archive".into(), |n| n.to_string_lossy().into_owned()),
+    };
+    let ext = if targz { "tar.gz" } else { "zip" };
+    // A taken name gets its number before the extension
+    let out = (1..).map(|n| parent.join(if n == 1 { format!("{stem}.{ext}") } else { format!("{stem} ({n}).{ext}") }))
+        .find(|p| p.symlink_metadata().is_err())
+        .unwrap_or_else(|| parent.join(format!("{stem}.{ext}")));
+    // After --, a name starting with - is a name
+    let mut cmd = if targz {
+        let mut c = Command::new("tar");
+        c.arg("-czf").arg(&out).arg("-C").arg(&parent).arg("--");
+        c
     } else {
-        let out = unique_name(&parent, &format!("{name}.zip"));
-        let out_name = out.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        crate::launch::detach(Command::new("zip").current_dir(&parent).args(["-r", &out_name, &name]));
-    }
+        let mut c = Command::new("zip");
+        c.current_dir(&parent).arg("-r").arg(&out).arg("--");
+        c
+    };
+    crate::launch::detach(cmd.args(&names));
 }
 
 /// Copy or move the selection to the folder shown on the other side of a
