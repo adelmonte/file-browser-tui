@@ -102,7 +102,11 @@ pub fn render(f: &mut Frame, app: &mut App) {
     let active = app.tabs[app.active_tab].active.min(panes.len() - 1);
     if split {
         let other = panes[1 - active];
+        // A rename, a drag and a drop target belong to the side in use:
+        // they go by item number, which means another item over there
+        let held = (app.rename_state.take(), std::mem::take(&mut app.drag_state), app.dnd.hover_entry.take());
         app.with_other_pane(|a| render_view(f, a, other, true, false));
+        (app.rename_state, app.drag_state, app.dnd.hover_entry) = held;
     }
     render_view(f, app, panes[active], split, true);
     render_band(f, app);
@@ -274,7 +278,7 @@ fn render_view(f: &mut Frame, app: &mut App, mut area: Rect, header: bool, activ
         ViewMode::Compact => compact::render_compact(f, app, area),
         ViewMode::Details => details::render_details(f, app, area),
     }
-    scrollbar::render(f, app, area);
+    scrollbar::render(f, app, area, active);
 }
 
 /// A button or chip: a rounded box the height of a text field (Kitty), or

@@ -38,7 +38,7 @@ fn metrics(app: &App) -> (f32, f32, f32, u16, u16) {
     }
 }
 
-pub fn render(f: &mut Frame, app: &mut App, main: Rect) {
+pub fn render(f: &mut Frame, app: &mut App, main: Rect, active: bool) {
     let (content, viewport, pos, top, height) = metrics(app);
     app.scrollbar = None;
     if content <= viewport || height < 2 || main.width < 4 {
@@ -56,7 +56,8 @@ pub fn render(f: &mut Frame, app: &mut App, main: Rect) {
     let w = (cw * 0.4).round().max(3.0);
     let px = (x as f32 * cw + cw - w - (cw * 0.15).round()) as u32;
     let py = ((top as f32 + thumb_y) * ch).round() as u32;
-    if underlay::bar(app, 6, (px, py, w as u32, (thumb_h * ch).round() as u32), color) {
+    // Each side of a split has its own
+    if underlay::bar(app, if active { 6 } else { 7 }, (px, py, w as u32, (thumb_h * ch).round() as u32), color) {
         return;
     }
     let (start, len) = (thumb_y.round() as u16, thumb_h.round().max(1.0) as u16);
