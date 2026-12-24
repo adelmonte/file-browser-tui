@@ -162,6 +162,9 @@ pub struct IconCache {
     previews: HashSet<PathBuf>,
     fit: Fit,
     generation: u64,
+    /// The generation of the last `clear`: results asked for before it are
+    /// for another icon size.
+    cleared: u64,
     /// Forgotten paths, with the generation they were forgotten in:
     /// results of requests made before then are dropped.
     forgotten: std::collections::HashMap<PathBuf, u64>,
@@ -188,21 +191,32 @@ impl IconCache {
         std::thread::spawn(move || {
             use std::sync::atomic::Ordering;
             use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
+            // The next prefetch, taken off its queue to wait its turn
+            let mut held: Option<IconRequest> = None;
             loop {
-                let next_prefetch = || (prefetching.load(Ordering::Relaxed) < 2)
-                    .then(|| rx_prefetch.try_recv().ok())
-                    .flatten();
                 let (req, prefetch) = match rx_work.try_recv() {
                     Ok(r) => (r, false),
                     Err(TryRecvError::Disconnected) => break,
-                    Err(TryRecvError::Empty) => match next_prefetch() {
-                        Some(r) => (r, true),
-                        None => match rx_work.recv_timeout(std::time::Duration::from_millis(10)) {
-                            Ok(r) => (r, false),
-                            Err(RecvTimeoutError::Timeout) => continue,
-                            Err(RecvTimeoutError::Disconnected) => break,
-                        },
-                    },
+                    Err(TryRecvError::Empty) => {
+                        if held.is_none() {
+                            held = rx_prefetch.try_recv().ok();
+                        }
+                        match held.take_if(|_| prefetching.load(Ordering::Relaxed) < 2) {
+                            Some(r) => (r, true),
+                            None => {
+                                // A prefetch waiting on the two running is
+                                // looked at again shortly; with nothing to
+                                // do the thread sleeps, not waking a hundred
+                                // times a second for as long as the app is open
+                                let wait = if held.is_some() { 10 } else { 250 };
+                                match rx_work.recv_timeout(std::time::Duration::from_millis(wait)) {
+                                    Ok(r) => (r, false),
+                                    Err(RecvTimeoutError::Timeout) => continue,
+                                    Err(RecvTimeoutError::Disconnected) => break,
+                                }
+                            }
+                        }
+                    }
                 };
                 let done = prefetch.then(|| {
                     prefetching.fetch_add(1, Ordering::Relaxed);
@@ -234,26 +248,48 @@ impl IconCache {
 
                     // A preview that's quick (cached thumbnails) replaces the plain
                     // folder outright, so it doesn't visibly swap; a slow one follows it
-                    let (ptx, prx) = std::sync::mpsc::channel();
-                    let dir = req.path.clone();
-                    // Own thread: blocking a pool worker on a pool task could deadlock
-                    std::thread::spawn(move || {
-                        let _ = ptx.send(folder_preview::build(&dir, &base).map(|mut p| {
-                            if is_link {
-                                add_link_emblem(&mut p);
+                    // The preview is built on its own thread (blocking a pool
+                    // worker on a pool task could deadlock). This worker waits
+                    // for it only briefly: a slow one (videos to grab frames
+                    // from) is sent by its own thread when done, and the
+                    // worker goes on to other icons instead of sitting here
+                    // while every folder of videos on screen holds one up
+                    type Slot = (bool, Option<Option<Arc<image::DynamicImage>>>);
+                    let slot: Arc<(std::sync::Mutex<Slot>, std::sync::Condvar)> = Default::default();
+                    let send = {
+                        let (tx, path, generation, mime) = (tx.clone(), req.path.clone(), req.generation, mime.clone());
+                        move |image, preview| { let _ = tx.send(IconImageReady { path: path.clone(), generation, image, mime_type: mime.clone(), preview }); }
+                    };
+                    {
+                        let (slot, send, dir) = (slot.clone(), send.clone(), req.path.clone());
+                        std::thread::spawn(move || {
+                            let preview = folder_preview::build(&dir, &base).map(|mut p| {
+                                if is_link {
+                                    add_link_emblem(&mut p);
+                                }
+                                Arc::new(p)
+                            });
+                            let mut state = slot.0.lock().unwrap_or_else(|e| e.into_inner());
+                            if state.0 {
+                                if preview.is_some() {
+                                    send(preview, true);
+                                }
+                            } else {
+                                state.1 = Some(preview);
+                                slot.1.notify_one();
                             }
-                            Arc::new(p)
-                        }));
-                    });
-                    let send = |image, preview| { let _ = tx.send(IconImageReady { path: req.path.clone(), generation: req.generation, image, mime_type: mime.clone(), preview }); };
-                    match prx.recv_timeout(std::time::Duration::from_millis(150)) {
-                        Ok(Some(preview)) => send(Some(preview), true),
-                        Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => send(image, false),
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        });
+                    }
+                    let state = slot.0.lock().unwrap_or_else(|e| e.into_inner());
+                    let (mut state, _) = slot.1
+                        .wait_timeout_while(state, std::time::Duration::from_millis(150), |s| s.1.is_none())
+                        .unwrap_or_else(|e| e.into_inner());
+                    match state.1.take() {
+                        Some(Some(preview)) => send(Some(preview), true),
+                        Some(None) => send(image, false),
+                        None => {
+                            state.0 = true;
                             send(image, false);
-                            if let Ok(Some(preview)) = prx.recv() {
-                                send(Some(preview), true);
-                            }
                         }
                     }
                 });
@@ -273,6 +309,7 @@ impl IconCache {
             previews: HashSet::new(),
             fit: GRID_FIT,
             generation: 0,
+            cleared: 0,
             forgotten: Default::default(),
         }
     }
@@ -321,6 +358,9 @@ impl IconCache {
     pub fn drain_ready(&mut self) -> Vec<(PathBuf, Option<String>)> {
         let mut mime_updates = Vec::new();
         while let Ok(ready) = self.rx_image.try_recv() {
+            if ready.generation < self.cleared {
+                continue;
+            }
             if self.forgotten.get(&ready.path).is_some_and(|g| ready.generation < *g) {
                 continue;
             }
@@ -404,6 +444,9 @@ impl IconCache {
 
     /// Clear all cached protocols and raw images (e.g. on icon size change).
     pub fn clear(&mut self) {
+        self.generation += 1;
+        self.cleared = self.generation;
+        self.forgotten.clear();
         self.images.clear();
         self.protocols.clear();
         self.pending.clear();
