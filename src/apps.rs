@@ -122,9 +122,21 @@ struct Associations {
 }
 
 fn associations(mimes: &[String]) -> Associations {
+    let texts: Vec<String> = mimeapps_files().iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect();
+    parse_associations(mimes, &texts)
+}
+
+/// Read mimeapps.list texts, most important file first. `mimes` is a
+/// type's lineage, most specific first: an app set for the type itself
+/// comes before one set for a parent type, wherever each line is (kate for
+/// text/plain mustn't open a .py that has its own default). A removal only
+/// undoes associations from less important files.
+fn parse_associations(mimes: &[String], texts: &[String]) -> Associations {
     let mut a = Associations::default();
-    for file in mimeapps_files() {
-        let Ok(text) = std::fs::read_to_string(&file) else { continue; };
+    let (mut defaults, mut added): (Vec<(usize, String)>, Vec<(usize, String)>) = Default::default();
+    for text in texts {
+        let mut removed_here = Vec::new();
+        let (had_defaults, had_added) = (defaults.len(), added.len());
         let mut section = "";
         for line in text.lines().map(str::trim) {
             if line.starts_with('[') {
@@ -132,18 +144,30 @@ fn associations(mimes: &[String]) -> Associations {
                 continue;
             }
             let Some((mime, ids)) = line.split_once('=') else { continue; };
-            if !mimes.iter().any(|m| m == mime.trim()) {
-                continue;
-            }
+            let Some(rank) = mimes.iter().position(|m| m == mime.trim()) else { continue; };
             let ids = ids.split(';').map(str::trim).filter(|s| !s.is_empty()).map(String::from);
             match section {
-                "[Default Applications]" => a.defaults.extend(ids),
-                "[Added Associations]" => a.added.extend(ids),
-                "[Removed Associations]" => a.removed.extend(ids),
+                "[Default Applications]" => defaults.extend(ids.map(|id| (rank, id))),
+                "[Added Associations]" => added.extend(ids.map(|id| (rank, id))),
+                "[Removed Associations]" => removed_here.extend(ids),
                 _ => {}
             }
         }
+        // What this file removes: its own and later files' associations,
+        // by leaving later mentions out
+        for id in removed_here {
+            if !defaults[..had_defaults].iter().chain(&added[..had_added]).any(|(_, have)| *have == id) {
+                a.removed.insert(id);
+            }
+        }
+        // Later files can't bring back what's removed so far
+        defaults.retain(|(_, id)| !a.removed.contains(id));
+        added.retain(|(_, id)| !a.removed.contains(id));
     }
+    defaults.sort_by_key(|(rank, _)| *rank);
+    added.sort_by_key(|(rank, _)| *rank);
+    a.defaults = defaults.into_iter().map(|(_, id)| id).collect();
+    a.added = added.into_iter().map(|(_, id)| id).collect();
     a
 }
 
@@ -281,6 +305,17 @@ mod tests {
         assert_eq!(lines, vec![vec!["okular", "--title=X", "/a b.pdf", "/c.pdf", "--x", "--icon", "okular"]]);
         let one = DesktopApp { exec: "gimp %f".into(), ..app };
         assert_eq!(command_lines(&one, &["/a".into(), "/b".into()]), vec![vec!["gimp", "/a"], vec!["gimp", "/b"]]);
+    }
+
+    #[test]
+    fn the_types_own_default_wins() {
+        let lineage = vec!["text/x-python".to_string(), "text/plain".to_string()];
+        let user = "[Default Applications]\ntext/plain=kate.desktop\ntext/x-python=pycharm.desktop\n[Added Associations]\ntext/plain=gedit.desktop;\n".to_string();
+        let system = "[Default Applications]\ntext/x-python=idle.desktop\n[Removed Associations]\ntext/plain=gedit.desktop;vim.desktop\n[Added Associations]\ntext/plain=vim.desktop\n".to_string();
+        let a = parse_associations(&lineage, &[user, system]);
+        assert_eq!(a.defaults, ["pycharm.desktop", "idle.desktop", "kate.desktop"]);
+        assert_eq!(a.added, ["gedit.desktop"]);
+        assert!(a.removed.contains("vim.desktop") && !a.removed.contains("gedit.desktop"));
     }
 }
 
