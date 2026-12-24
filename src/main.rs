@@ -37,6 +37,13 @@ use ratatui_image::picker::{Picker, ProtocolType};
 use app::App;
 use config::Config;
 
+/// The window was closed (the terminal hangs up) or the app was told to end.
+static HANGUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn on_hangup(_: nix::libc::c_int) {
+    HANGUP.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn main() -> anyhow::Result<()> {
     let launched = std::time::Instant::now();
     match std::env::args().nth(1).as_deref() {
@@ -104,6 +111,17 @@ fn main() -> anyhow::Result<()> {
             (Config::unwritable(), Some(e))
         }
     };
+
+    // Closing the window is how this app is usually left: end as Quit
+    // does (settings saved, a running copy finished) instead of dying on
+    // the spot
+    {
+        use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
+        let action = SigAction::new(SigHandler::Handler(on_hangup), SaFlags::empty(), SigSet::empty());
+        for signal in [Signal::SIGHUP, Signal::SIGTERM] {
+            let _ = unsafe { sigaction(signal, &action) };
+        }
+    }
 
     // Enter alternate screen FIRST (required before Picker::from_query_stdio)
     let mut terminal = ratatui::init();
@@ -217,8 +235,18 @@ fn main() -> anyhow::Result<()> {
     if kbd_enhanced {
         let _ = execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
     }
-    execute!(std::io::stdout(), DisableMouseCapture, DisableFocusChange, SetCursorStyle::DefaultUserShape)?;
+    let hung_up = HANGUP.load(std::sync::atomic::Ordering::Relaxed);
+    let _ = execute!(std::io::stdout(), DisableMouseCapture, DisableFocusChange, SetCursorStyle::DefaultUserShape);
     ratatui::restore();
+    // The window is gone but a file operation isn't done: let it finish.
+    // There's nobody to ask about a name clash, so those items are skipped
+    while hung_up && app.fileops.busy() {
+        app.fileops.poll();
+        if app.fileops.conflict.is_some() {
+            app.fileops.resolve(fileops::Resolution { choice: fileops::Choice::Skip, all: true });
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     // Persist config and per-dir view state
     if app.pick.is_none() {
@@ -235,7 +263,7 @@ fn main() -> anyhow::Result<()> {
         eprintln!("file-browser-tui: dirstate not loaded or saved: {e}");
     }
 
-    result
+    if hung_up { Ok(()) } else { result }
 }
 
 const HELP: &str = "\
@@ -319,7 +347,7 @@ fn run(
     let mut drawn_cwd = app.cwd.clone();
 
     'frames: loop {
-        if app.pick.as_ref().is_some_and(|p| p.done) {
+        if app.pick.as_ref().is_some_and(|p| p.done) || HANGUP.load(std::sync::atomic::Ordering::Relaxed) {
             break;
         }
         // Drain background results (icons, thumbs, dir events, mount events)
