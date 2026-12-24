@@ -824,6 +824,9 @@ impl<'a> Worker<'a> {
                 }
             }
             let _ = fs::set_permissions(dst, fs::Permissions::from_mode(meta.mode()));
+        } else if !ft.is_file() {
+            // Opening a pipe waits for its other end, a device never ends
+            return Err(io::Error::other("a pipe, socket or device isn't copied"));
         } else {
             self.p.current = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             if let Err(e) = self.copy_file(src, dst, &meta) {
