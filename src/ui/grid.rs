@@ -91,6 +91,7 @@ pub fn render_grid(f: &mut Frame, app: &mut App, area: Rect) {
     let label_w = if cell_w >= 6 { cell_w as usize - 1 } else { cell_w as usize };
 
     app.layout_icons(cols);
+    app.reveal_after_layout();
     let hovered = if app.menu.is_none() && matches!(app.drag_state, DragState::Idle) {
         app.mouse_pos.and_then(|(c, r)| icon_at_pos(app, c, r))
     } else {

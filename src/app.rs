@@ -175,6 +175,7 @@ per_view! {
     icon_groups: bool,
     grid_area: Rect,
     main_area: Rect,
+    reveal_selection: bool,
 }
 
 /// A tab: one view, or two side by side (split). `active` is the pane
@@ -398,10 +399,17 @@ pub struct App {
     /// A relisting is running; `relist_again` when more changes came meanwhile.
     relisting: bool,
     relist_again: bool,
+    /// When the last relisting started: a folder changing all the time (a
+    /// download, an archive unpacking into it) is listed a few times a
+    /// second, not back to back.
+    last_relist: std::time::Instant,
     /// Show in Groups for the Icons view (`show_groups` is Details').
     pub icon_groups: bool,
     pub grid_area: Rect,
     pub main_area: Rect,
+    /// The folder opened with something selected (the folder just left,
+    /// a file to show): the next frame scrolls to it once it's laid out.
+    reveal_selection: bool,
 
     // Track last terminal size for resize detection
     pub last_terminal_size: Size,
@@ -560,6 +568,7 @@ impl App {
             relist_rx,
             relisting: false,
             relist_again: false,
+            last_relist: std::time::Instant::now(),
             watched_path: cwd.clone(),
             sidebar_w: config.sidebar_w.clamp(10, 50),
             sidebar_dragging: false,
@@ -681,6 +690,7 @@ impl App {
             icon_groups: false,
             grid_area: Rect::default(),
             main_area: Rect::default(),
+            reveal_selection: false,
             last_terminal_size: terminal_size,
             config,
             dirstates,
@@ -740,11 +750,12 @@ impl App {
             self.reload_dir();
             return;
         }
-        if self.relisting {
+        if self.relisting || self.last_relist.elapsed() < RELIST_GAP {
             self.relist_again = true;
             return;
         }
         self.relisting = true;
+        self.last_relist = std::time::Instant::now();
         let job = Relisted {
             dir: self.cwd.clone(),
             hidden: self.show_hidden,
@@ -774,9 +785,10 @@ impl App {
             if current {
                 self.apply_listing(r.listing, r.free);
             }
-            if std::mem::take(&mut self.relist_again) {
-                self.relist();
-            }
+        }
+        if self.relist_again && !self.relisting && self.last_relist.elapsed() >= RELIST_GAP {
+            self.relist_again = false;
+            self.relist();
         }
     }
 
@@ -787,8 +799,18 @@ impl App {
                 tracing::error!("reload_dir: {e}");
                 if !crate::vfs::is_folder(&self.cwd) {
                     self.leave_if_gone();
+                    return;
                 }
-                return;
+                // This folder's own files stay up when listing it again
+                // fails. Just arrived, the files shown are the last
+                // folder's: an unreadable folder shows empty, and says why
+                let ours = self.listing.entries.first().is_some_and(|e| e.path.parent() == Some(self.cwd.as_path()));
+                if ours {
+                    return;
+                }
+                let name = self.cwd.file_name().map_or_else(|| self.cwd.to_string_lossy(), |n| n.to_string_lossy()).into_owned();
+                self.notify(format!("Can't open {name}: {e}"));
+                DirListing::default()
             }
         };
 
@@ -961,7 +983,8 @@ impl App {
     /// Go to `path`'s folder with it selected (search results' Open Path).
     pub fn reveal(&mut self, path: &std::path::Path) {
         let Some(parent) = path.parent() else { return; };
-        if parent == self.cwd {
+        let here = parent == self.cwd;
+        if here {
             self.close_search();
         } else {
             self.navigate_to(parent.to_path_buf());
@@ -970,7 +993,11 @@ impl App {
             self.multi_selection.clear();
             self.selection = Some(idx);
             self.selection_anchor = Some(idx);
-            self.ensure_selection_visible();
+            if here {
+                self.ensure_selection_visible();
+            } else {
+                self.jump_to_selection();
+            }
         }
     }
 
@@ -1022,7 +1049,7 @@ impl App {
         if let Some(idx) = idx {
             self.selection = Some(idx);
             self.selection_anchor = Some(idx);
-            self.ensure_selection_visible();
+            self.jump_to_selection();
         }
     }
 
@@ -1246,6 +1273,7 @@ impl App {
             icon_groups: self.icon_groups,
             grid_area: self.grid_area,
             main_area: self.main_area,
+            reveal_selection: false,
             seen_mtime: None,
             fresh: true,
         }
@@ -1861,12 +1889,15 @@ impl App {
         }
         self.sidebar_icons.drain_ready();
         self.picker_icons.drain_ready();
-        let mime_updates = self.icon_cache.drain_ready();
-        for (path, mime) in mime_updates {
-            if let Some(entry) = self.listing.entries.iter_mut().find(|e| e.path == path)
-                && entry.mime_type.is_none() {
-                    entry.mime_type = mime;
+        // One pass over the listing however many arrived: looking each up
+        // on its own was slow in a folder of thousands
+        let mime_updates: HashMap<PathBuf, Option<String>> = self.icon_cache.drain_ready().into_iter().collect();
+        if !mime_updates.is_empty() {
+            for entry in self.listing.entries.iter_mut().filter(|e| e.mime_type.is_none()) {
+                if let Some(mime) = mime_updates.get(&entry.path) {
+                    entry.mime_type = mime.clone();
                 }
+            }
         }
 
         self.thumb_cache.drain_ready();
@@ -1992,9 +2023,16 @@ impl App {
         if !search.has_query() {
             return;
         }
+        let shown = |mut entries: Vec<DirEntry>| {
+            if let Some(p) = &self.pick {
+                entries.retain(|e| p.shows(&e.path, e.is_dir));
+            }
+            entries
+        };
         let entries = match update {
             SearchUpdate::None => return,
             SearchUpdate::Replace(entries) => {
+                let entries = shown(entries);
                 self.reset_scroll();
                 self.selection = None;
                 self.multi_selection.clear();
@@ -2003,7 +2041,7 @@ impl App {
             }
             SearchUpdate::Append(entries) => {
                 let mut all = self.listing.entries.clone();
-                all.extend(entries);
+                all.extend(shown(entries));
                 all
             }
         };
@@ -2270,9 +2308,30 @@ impl App {
 
     pub fn reset_scroll(&mut self) {
         self.scroll_offset = 0;
+        self.scroll_seen = 0;
         self.scroll_pos = 0.0;
         self.scroll_target = 0.0;
         self.scroll_sub = 0;
+    }
+
+    /// Bring the selection into view at once, without the scroll animation:
+    /// for a folder that opens with something selected. The view isn't laid
+    /// out for the folder until it's drawn, so drawing does it again
+    /// (`reveal_selection`).
+    fn jump_to_selection(&mut self) {
+        self.ensure_selection_visible();
+        self.scroll_pos = self.scroll_target;
+        self.reveal_selection = true;
+    }
+
+    /// The view was just laid out: scroll to the selection if the folder
+    /// opened with one.
+    pub fn reveal_after_layout(&mut self) {
+        if std::mem::take(&mut self.reveal_selection) {
+            self.ensure_selection_visible();
+            self.scroll_pos = self.scroll_target;
+            self.tick_scroll();
+        }
     }
 
     fn max_scroll(&self) -> f32 {
@@ -2323,6 +2382,8 @@ impl App {
             // Bring the whole item into view, animated
             let Some(idx) = self.selection else { return; };
             let ch = self.cell_h as f32;
+            // Rows as they are for this listing, not the one last drawn
+            self.layout_icons(self.grid_cols);
             let Some(b) = self.band_of(idx) else { return; };
             // A group's first row shows its header with it
             let header = b > 0 && self.icon_bands[b - 1].header.is_some();
@@ -2372,13 +2433,17 @@ impl App {
         }
         if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0') {
             state.invalid = true;
+            let why = if name.is_empty() { "A name can't be empty" } else if name.contains('/') { "A name can't contain /" } else { "That name is taken by the folder itself" };
+            self.notify(why.into());
             return;
         }
 
         let new_path = entry.path.with_file_name(name);
+        let taken = format!("There is already a {name} here");
         if crate::phone::is_phone(&entry.path) {
             if !matches!(crate::phone::stat(&new_path), Ok(None)) {
                 state.invalid = true;
+                self.notify(taken);
                 return;
             }
             if let Err(e) = crate::phone::rename(&entry.path, name) {
@@ -2388,7 +2453,7 @@ impl App {
             }
             self.rename_state = None;
             self.reload_dir();
-            self.selection = self.listing.entries.iter().position(|e| e.path == new_path);
+            self.select_renamed(&new_path);
             return;
         }
         if let Ok(target) = std::fs::symlink_metadata(&new_path) {
@@ -2400,6 +2465,7 @@ impl App {
             if !same_file {
                 tracing::warn!("rename: {:?} already exists", new_path);
                 state.invalid = true;
+                self.notify(taken);
                 return;
             }
         }
@@ -2407,13 +2473,23 @@ impl App {
         if let Err(e) = std::fs::rename(&entry.path, &new_path) {
             tracing::error!("rename: {e}");
             state.invalid = true;
+            self.notify(format!("Couldn't rename: {e}"));
             return;
         }
         let label = format!("rename to {}", new_path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
         self.remember_undo(label, vec![crate::fileops::Undo::Moved { from: entry.path.clone(), to: new_path.clone() }]);
         self.rename_state = None;
         self.reload_dir();
+        self.select_renamed(&new_path);
+    }
+
+    /// The renamed item stays the selection, and in view where its new
+    /// name sorts.
+    fn select_renamed(&mut self, new_path: &std::path::Path) {
         self.selection = self.listing.entries.iter().position(|e| e.path == new_path);
+        self.selection_anchor = self.selection;
+        self.multi_selection.clear();
+        self.ensure_selection_visible();
     }
 
     /// Recompute path completions from the current `path_bar_input`:
@@ -2455,17 +2531,29 @@ impl App {
         self.path_completion_sel = None;
     }
 
+    /// What a drag of entry `idx` carries: the whole selection when it's
+    /// part of it, else the entry alone.
+    pub fn drag_paths(&self, idx: usize) -> Vec<PathBuf> {
+        if self.multi_selection.contains(&idx) {
+            crate::actions::selected_paths(self)
+        } else {
+            self.listing.entries.get(idx).map(|e| vec![e.path.clone()]).unwrap_or_default()
+        }
+    }
+
     pub fn execute_drop(&mut self, src_idx: usize, dst_idx: usize, copy: bool) {
-        let src = self.listing.entries.get(src_idx).map(|e| e.path.clone());
-        let dst = self.listing.entries.get(dst_idx).map(|e| e.path.clone());
-        if let (Some(src), Some(dst)) = (src, dst)
-            && dst.is_dir() {
-                if copy {
-                    self.fileops.copy(vec![src], &dst);
-                } else {
-                    self.fileops.move_to(vec![src], &dst);
-                }
-            }
+        let Some(dst) = self.listing.entries.get(dst_idx).filter(|e| e.is_dir).map(|e| e.path.clone()) else { return; };
+        let sources: Vec<PathBuf> = self.drag_paths(src_idx).into_iter()
+            .filter(|s| *s != dst && !dst.starts_with(s))
+            .collect();
+        if sources.is_empty() {
+            return;
+        }
+        if copy {
+            self.fileops.copy(sources, &dst);
+        } else {
+            self.fileops.move_to(sources, &dst);
+        }
     }
 }
 
@@ -2529,6 +2617,9 @@ fn spawn_prefetch_lister() -> (mpsc::Sender<(PathBuf, bool)>, mpsc::Receiver<Vec
     });
     (tx, out_rx)
 }
+
+/// The least time between two background relistings of a folder.
+const RELIST_GAP: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// A background relisting of `dir`, and what it was listed for.
 struct Relisted {

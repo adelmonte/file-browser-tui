@@ -909,7 +909,12 @@ pub fn handle_mouse(app: &mut App, ev: MouseEvent) {
                         if let Some(p) = &mut app.pick {
                             p.name_focused = false;
                         }
-                        app.multi_selection.clear();
+                        // A press on one of several selected items may be
+                        // the start of dragging them all: they stay selected
+                        // until the button comes up without a drag
+                        if !app.multi_selection.contains(&idx) {
+                            app.multi_selection.clear();
+                        }
                         app.selection_anchor = Some(idx);
                         app.selection = Some(idx);
                         app.drag_state = DragState::Armed { item_idx: idx, origin: (col, row) };
@@ -994,8 +999,10 @@ pub fn handle_mouse(app: &mut App, ev: MouseEvent) {
                     }
                 }
                 DragState::Dragging { item_idx, origin, .. } => {
+                    // Not onto itself, nor onto a folder that's being dragged along
                     let hover = hit_test(app, col, row)
-                        .filter(|&i| i != item_idx && app.listing.entries.get(i).map(|e| e.is_dir).unwrap_or(false));
+                        .filter(|&i| i != item_idx && !(app.multi_selection.contains(&item_idx) && app.multi_selection.contains(&i)))
+                        .filter(|&i| app.listing.entries.get(i).is_some_and(|e| e.is_dir));
                     app.drag_state = DragState::Dragging {
                         item_idx,
                         origin,
@@ -1033,11 +1040,7 @@ pub fn handle_mouse(app: &mut App, ev: MouseEvent) {
             {
                 // Dropped on the other side: into the folder under the
                 // pointer there, else the folder it shows
-                let sources = if app.multi_selection.contains(&item_idx) {
-                    actions::selected_paths(app)
-                } else {
-                    app.listing.entries.get(item_idx).map(|e| vec![e.path.clone()]).unwrap_or_default()
-                };
+                let sources = app.drag_paths(item_idx);
                 let dest = app.with_other_pane(|a| {
                     hit_test(a, col, row).and_then(|i| a.listing.entries.get(i)).filter(|e| e.is_dir)
                         .map(|e| e.path.clone()).unwrap_or_else(|| a.cwd.clone())
@@ -1053,6 +1056,14 @@ pub fn handle_mouse(app: &mut App, ev: MouseEvent) {
                 && let Some(dst_idx) = hover_target {
                     app.execute_drop(item_idx, dst_idx, copy);
                 }
+            // A plain click on one of several selected items: it alone
+            // stays selected
+            if let DragState::Armed { item_idx, .. } = app.drag_state
+                && app.multi_selection.contains(&item_idx)
+            {
+                app.multi_selection.clear();
+                app.selection = Some(item_idx);
+            }
             // Stale ghost placements are cleaned by the post-draw frame diff.
             app.drag_state = DragState::Idle;
         }
@@ -1062,6 +1073,12 @@ pub fn handle_mouse(app: &mut App, ev: MouseEvent) {
             let target = context_target_at(app, col, row);
             if let Some(target) = target {
                 if let MenuTarget::Entry(idx) = target {
+                    // On an item outside the selection: the menu is for it
+                    // alone, so it alone shows as selected
+                    if !app.multi_selection.contains(&idx) {
+                        app.multi_selection.clear();
+                        app.selection_anchor = Some(idx);
+                    }
                     app.selection = Some(idx);
                 }
                 app.user_actions = crate::user_actions::load();
@@ -1209,3 +1226,114 @@ fn handle_topbar_click(app: &mut App, col: u16, row: u16) {
 
 
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    fn app_in(name: &str, make: impl Fn(&std::path::Path)) -> (App, ratatui::Terminal<ratatui::backend::TestBackend>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("fbt-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        make(&dir);
+        let (_a, dr) = std::sync::mpsc::channel();
+        let (_b, mr) = std::sync::mpsc::channel();
+        let mut app = App::new(ratatui_image::picker::Picker::halfblocks(), crate::config::Config::default(), dr, mr).unwrap();
+        app.navigate_to(dir.clone());
+        app.set_view_mode(ViewMode::Icons);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        draw(&mut app, &mut term);
+        (app, term, dir)
+    }
+
+    fn draw(app: &mut App, term: &mut ratatui::Terminal<ratatui::backend::TestBackend>) {
+        app.tick_scroll();
+        term.draw(|f| crate::ui::render(f, app)).unwrap();
+    }
+
+    fn mouse(app: &mut App, kind: MouseEventKind, (column, row): (u16, u16)) {
+        handle_mouse(app, MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE });
+    }
+
+    fn cell(app: &App, name: &str) -> (usize, (u16, u16)) {
+        let idx = app.listing.entries.iter().position(|e| e.name == name).unwrap();
+        let r = app.item_rects.iter().find(|(i, _)| *i == idx).unwrap().1;
+        (idx, (r.x + r.width / 2, r.y + 1))
+    }
+
+    #[test]
+    fn pressing_a_selected_item_keeps_the_selection_for_a_drag() {
+        let (mut app, _term, dir) = app_in("multidrag", |d| {
+            std::fs::create_dir(d.join("folder")).unwrap();
+            for f in ["a", "b", "c"] {
+                std::fs::write(d.join(f), "").unwrap();
+            }
+        });
+        let (a, at_a) = cell(&app, "a");
+        let (b, _) = cell(&app, "b");
+        let (folder, at_folder) = cell(&app, "folder");
+        app.multi_selection = [a, b, folder].into();
+        app.selection = Some(b);
+
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), at_a);
+        assert_eq!(app.multi_selection.len(), 3);
+        assert_eq!(app.drag_paths(a).len(), 3);
+        // Onto a folder that's dragged along: not a target
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), (at_a.0 + 3, at_a.1));
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), at_folder);
+        assert!(matches!(app.drag_state, DragState::Dragging { hover_target: None, .. }));
+        app.drag_state = DragState::Idle;
+
+        // Without a drag, the click leaves the one item selected
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), at_a);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), at_a);
+        assert!(app.multi_selection.is_empty());
+        assert_eq!(app.selection, Some(a));
+
+        // A right-click outside the selection is for that item alone
+        app.multi_selection = [a, b].into();
+        let (c, at_c) = cell(&app, "c");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Right), at_c);
+        assert!(app.multi_selection.is_empty());
+        assert_eq!(app.selection, Some(c));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn going_up_shows_the_folder_left() {
+        let (mut app, mut term, dir) = app_in("goup", |d| {
+            for i in 0..400 {
+                std::fs::create_dir(d.join(format!("dir{i:03}"))).unwrap();
+            }
+        });
+        // Left while scrolled down, as after browsing in it
+        app.navigate_to(dir.join("dir390"));
+        draw(&mut app, &mut term);
+        app.scroll_offset = 3;
+        app.navigate_up();
+        draw(&mut app, &mut term);
+        let idx = app.selection.expect("the folder left is selected");
+        assert_eq!(app.listing.entries[idx].name, "dir390");
+        let rect = app.item_rects.iter().find(|(i, _)| *i == idx).expect("and on screen").1;
+        assert_eq!(rect.height, app.cell_h);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unreadable_folder_shows_empty() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut app, _term, dir) = app_in("locked", |d| {
+            std::fs::write(d.join("file"), "").unwrap();
+            std::fs::create_dir(d.join("locked")).unwrap();
+            std::fs::set_permissions(d.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        });
+        assert_eq!(app.listing.entries.len(), 2);
+        app.navigate_to(dir.join("locked"));
+        if std::fs::read_dir(dir.join("locked")).is_err() {
+            assert!(app.listing.entries.is_empty());
+            assert!(app.notice.as_ref().is_some_and(|n| n.0.starts_with("Can't open locked")));
+        }
+        let _ = std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o700));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

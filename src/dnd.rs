@@ -258,12 +258,10 @@ pub fn perform(app: &mut App, op: DropOp) {
 /// (with the rest of the selection if it's part of it).
 fn start_drag(app: &mut App, col: u16, row: u16) {
     let Some(idx) = crate::handler::hit_test(app, col, row) else { return; };
-    let Some(entry) = app.listing.entries.get(idx) else { return; };
-    let paths = if app.multi_selection.contains(&idx) || (app.selection == Some(idx) && !app.multi_selection.is_empty()) {
-        crate::actions::selected_paths(app)
-    } else {
-        vec![entry.path.clone()]
-    };
+    let paths = app.drag_paths(idx);
+    if paths.is_empty() {
+        return;
+    }
     // Other apps can only take real files: ones in an archive are offered
     // where they're being unpacked to (a drop on us copies from the archive)
     app.unpack_in_background(&paths);

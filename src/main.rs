@@ -323,6 +323,8 @@ fn run(
         }
         // Drain background results (icons, thumbs, dir events, mount events)
         app.drain_channels();
+        // They can change the folder too: a drive mounted, the folder deleted
+        maybe_restart_watcher(app, dir_watcher);
 
         // A folder just opened: give its images on screen a moment to load
         // (from the thumbnail cache, a few ms each) and show it complete,
@@ -333,6 +335,8 @@ fn run(
             if app.view_mode == app::ViewMode::Icons {
                 app.layout_icons(app.grid_cols);
             }
+            // Where it opens scrolled to, so those are the images waited for
+            app.tick_scroll();
             app.queue_all_visible_icons();
             let opened = std::time::Instant::now();
             while opened.elapsed() < Duration::from_millis(150)
