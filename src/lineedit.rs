@@ -253,8 +253,16 @@ pub fn stem_end(name: &str) -> usize {
 
 /// `edit_undoable` for a field with selected text, from `anchor` to the
 /// cursor: typing replaces it, Backspace and Delete remove it, Left and
-/// Right go to its ends, and any other key just drops the selection.
+/// Right go to its ends, Ctrl+A selects it all, and any other key just
+/// drops the selection.
 pub fn edit_selecting(field: &'static str, text: &mut String, cursor: &mut usize, anchor: &mut Option<usize>, ev: KeyEvent) -> Edit {
+    // Ctrl+A selects everything (in a field without a selection it goes
+    // to the start)
+    if ev.code == KeyCode::Char('a') && ev.modifiers == KeyModifiers::CONTROL && !text.is_empty() {
+        *anchor = Some(0);
+        *cursor = text.len();
+        return Edit::Moved;
+    }
     let Some(a) = anchor.take().map(|a| a.min(text.len())) else {
         return edit_undoable(field, text, cursor, ev);
     };
