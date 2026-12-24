@@ -244,9 +244,14 @@ fn chosen(app: &App) -> Vec<(PathBuf, bool)> {
 /// The accept button (or Enter): pick what's selected or named.
 pub fn accept(app: &mut App) {
     let Some(p) = &app.pick else { return; };
-    // The program asking could only open a copy we'd delete on closing
+    // The program asking could only open a copy we'd delete on closing,
+    // and what's in an archive isn't a file it could open at all
     if crate::phone::is_phone(&app.cwd) {
         app.notify("Files on a phone can't be picked here: copy them to the computer first".into());
+        return;
+    }
+    if crate::vfs::in_archive(&app.cwd) {
+        app.notify("Nothing can be picked inside an archive: extract it first".into());
         return;
     }
     let cwd = app.cwd.clone();
@@ -319,7 +324,13 @@ pub fn finish(app: &mut App, paths: Vec<PathBuf>) {
     let answer = Answer { paths, filter: p.filter };
     match toml::to_string(&answer) {
         Ok(s) => {
-            if let Err(e) = std::fs::write(&p.req.answer, s) {
+            // Written beside it and renamed, so the program waiting for the
+            // answer never reads half of one
+            let mut part = p.req.answer.clone().into_os_string();
+            part.push(".part");
+            let written = std::fs::write(&part, &s).and_then(|_| std::fs::rename(&part, &p.req.answer))
+                .or_else(|_| std::fs::write(&p.req.answer, &s));
+            if let Err(e) = written {
                 tracing::error!("pick: writing {}: {e}", p.req.answer.display());
             }
         }
