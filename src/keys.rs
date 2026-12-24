@@ -251,6 +251,19 @@ impl Keymap {
         }
         let mut map = HashMap::new();
         let mut bound = Vec::new();
+        // Keys set in the config first, so one given to an action isn't
+        // taken back by another action's default further down the list
+        let mut set: HashMap<Combo, &str> = HashMap::new();
+        for &(name, action, ..) in ACTIONS {
+            for spec in overrides.get(name).into_iter().flatten() {
+                if let Some(c) = Combo::parse(spec) {
+                    match set.insert(c, name) {
+                        Some(other) if other != name => problems.push(format!("\"{spec}\" is set for both {other} and {name}")),
+                        _ => { map.insert(c, action); }
+                    }
+                }
+            }
+        }
         for &(name, action, defaults, _) in ACTIONS {
             let specs: Vec<&str> = match overrides.get(name) {
                 Some(v) => v.iter().map(String::as_str).collect(),
@@ -260,8 +273,10 @@ impl Keymap {
             for spec in specs {
                 match Combo::parse(spec) {
                     Some(c) => {
-                        map.insert(c, action);
-                        combos.push(c);
+                        // Help lists a key under the action it does
+                        if *map.entry(c).or_insert(action) == action {
+                            combos.push(c);
+                        }
                     }
                     None => problems.push(format!("{name}: can't read key \"{spec}\"")),
                 }
@@ -282,6 +297,18 @@ mod tests {
 
     fn ev(code: KeyCode, m: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, m)
+    }
+
+    #[test]
+    fn a_configured_key_beats_another_actions_default() {
+        let overrides = HashMap::from([("new_file".to_string(), vec!["Ctrl+T".to_string()])]);
+        let (keymap, problems) = Keymap::new(&overrides);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(keymap.action(&ev(KeyCode::Char('t'), KeyModifiers::CONTROL)), Some(Action::NewFile));
+        let keys_of = |a: Action| keymap.bound.iter().find(|(b, _)| *b == a).map(|(_, c)| c.len());
+        assert_eq!((keys_of(Action::NewFile), keys_of(Action::NewTab)), (Some(1), Some(0)));
+        let clash = HashMap::from([("new_file".to_string(), vec!["F9".to_string()]), ("new_folder".to_string(), vec!["F9".to_string()])]);
+        assert_eq!(Keymap::new(&clash).1.len(), 1);
     }
 
     #[test]
