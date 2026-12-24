@@ -77,7 +77,8 @@ fn main() -> anyhow::Result<()> {
         _ => {}
     }
     // Log to file (stdout is occupied by TUI)
-    let log_file = std::fs::File::create("/tmp/file-browser-tui.log")?;
+    // (one left by another user can't be written: start anyway, without a log)
+    let log_file = std::fs::File::create("/tmp/file-browser-tui.log").or_else(|_| std::fs::File::create("/dev/null"))?;
     tracing_subscriber::fmt()
         .with_writer(log_file)
         .with_env_filter(
