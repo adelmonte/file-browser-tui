@@ -44,6 +44,69 @@ extern "C" fn on_hangup(_: nix::libc::c_int) {
     HANGUP.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether the terminal is gone: its end of our input was closed. A signal
+/// says so too, but not to a program started without a controlling
+/// terminal, and reading events from a closed one never returns.
+fn terminal_gone() -> bool {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use std::os::fd::AsFd;
+    let stdin = std::io::stdin();
+    let mut fds = [PollFd::new(stdin.as_fd(), PollFlags::POLLIN)];
+    let gone = poll(&mut fds, PollTimeout::ZERO).is_ok_and(|_| {
+        fds[0].revents().is_some_and(|r| r.intersects(PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL))
+    });
+    if gone {
+        HANGUP.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    gone
+}
+
+/// `event::poll`, but waiting on the terminal ourselves: crossterm's reads
+/// a closed terminal over and over without ever returning, a whole core
+/// spent on a window that's gone. False once it is gone.
+fn poll_events(timeout: Duration) -> std::io::Result<bool> {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use std::os::fd::AsFd;
+    if terminal_gone() {
+        return Ok(false);
+    }
+    // Events already read and waiting
+    if timeout.is_zero() || event::poll(Duration::ZERO)? {
+        return if timeout.is_zero() { event::poll(Duration::ZERO) } else { Ok(true) };
+    }
+    let stdin = std::io::stdin();
+    let mut fds = [PollFd::new(stdin.as_fd(), PollFlags::POLLIN)];
+    let ms = PollTimeout::try_from(timeout).unwrap_or(PollTimeout::MAX);
+    // Interrupted is a signal, a resize among them: crossterm has that one
+    match poll(&mut fds, ms) {
+        Ok(0) => Ok(false),
+        _ if terminal_gone() => Ok(false),
+        _ => event::poll(Duration::ZERO),
+    }
+}
+
+/// The main loop saw the hang-up and is on its way out.
+static LEAVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Should the main loop be stuck reading a terminal that's gone, end the
+/// program anyway rather than leave it spinning with no window.
+fn watch_for_hangup() {
+    use std::sync::atomic::Ordering::Relaxed;
+    std::thread::spawn(|| {
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            if HANGUP.load(Relaxed) || terminal_gone() {
+                std::thread::sleep(Duration::from_secs(2));
+                if !LEAVING.load(Relaxed) {
+                    tracing::warn!("terminal gone and the main loop didn't notice: exiting");
+                    std::process::exit(0);
+                }
+                return;
+            }
+        }
+    });
+}
+
 fn main() -> anyhow::Result<()> {
     let launched = std::time::Instant::now();
     match std::env::args().nth(1).as_deref() {
@@ -235,9 +298,19 @@ fn main() -> anyhow::Result<()> {
     if kbd_enhanced {
         let _ = execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
     }
+    LEAVING.store(true, std::sync::atomic::Ordering::Relaxed);
     let hung_up = HANGUP.load(std::sync::atomic::Ordering::Relaxed);
-    let _ = execute!(std::io::stdout(), DisableMouseCapture, DisableFocusChange, SetCursorStyle::DefaultUserShape);
-    ratatui::restore();
+    if hung_up {
+        // Nothing to put back, and nowhere to say so: a message that can't
+        // be written would end the program here, before anything is saved
+        if let Ok(null) = std::fs::OpenOptions::new().write(true).open("/dev/null") {
+            let _ = nix::unistd::dup2_stdout(&null);
+            let _ = nix::unistd::dup2_stderr(&null);
+        }
+    } else {
+        let _ = execute!(std::io::stdout(), DisableMouseCapture, DisableFocusChange, SetCursorStyle::DefaultUserShape);
+        ratatui::restore();
+    }
     // The window is gone but a file operation isn't done: let it finish.
     // There's nobody to ask about a name clash, so those items are skipped
     while hung_up && app.fileops.busy() {
@@ -345,9 +418,10 @@ fn run(
     let mut last_frame_hash = 0u64;
     let mut overlay_was_open = false;
     let mut drawn_cwd = app.cwd.clone();
+    watch_for_hangup();
 
     'frames: loop {
-        if app.pick.as_ref().is_some_and(|p| p.done) || HANGUP.load(std::sync::atomic::Ordering::Relaxed) {
+        if app.pick.as_ref().is_some_and(|p| p.done) || HANGUP.load(std::sync::atomic::Ordering::Relaxed) || terminal_gone() {
             break;
         }
         // Drain background results (icons, thumbs, dir events, mount events)
@@ -485,12 +559,15 @@ fn run(
         };
         let mut timeout = frame;
         let mut first_event: Option<std::time::Instant> = None;
-        while event::poll(timeout)? {
+        while poll_events(timeout)? {
             timeout = Duration::ZERO;
             last_active = std::time::Instant::now();
             // A steady stream of events still gets a frame every 16 ms
             if first_event.get_or_insert_with(std::time::Instant::now).elapsed() > Duration::from_millis(16) {
                 break;
+            }
+            if terminal_gone() {
+                break 'frames;
             }
             let ev = event::read()?;
             if let Event::Key(key) = &ev
@@ -498,7 +575,7 @@ fn run(
             {
                 // The rest of the message is already buffered: take it
                 // whole instead of redrawing per character
-                while app.dnd.collecting() && event::poll(Duration::from_millis(50))? {
+                while app.dnd.collecting() && poll_events(Duration::from_millis(50))? {
                     if let Event::Key(key) = event::read()? {
                         dnd::swallow(app, &key);
                     }
