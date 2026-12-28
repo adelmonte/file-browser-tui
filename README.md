@@ -318,4 +318,4 @@ command = "ffmpeg -i %f -y %f.webm"
 
 ## License
 
-[GNU General Public License v3.0](LICENSE)
+[GNU General Public License v3.0 or later](LICENSE)
