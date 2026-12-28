@@ -1,12 +1,13 @@
 //! Freedesktop icon theme lookup: the user's theme (from kdeglobals), its
-//! Inherits chain, then hicolor. Only the index.theme files are read up
-//! front; each icon name is looked up on demand (a few stats) and cached,
-//! since listing every icon in large themes takes half a second.
+//! Inherits chain, then hicolor. Each theme's index.theme is read once an
+//! icon isn't in the themes before it; each icon name is looked up on
+//! demand (a few stats) and cached, since listing every icon in large
+//! themes takes half a second.
 
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, LazyLock, Mutex, OnceLock, RwLock},
 };
 
 /// One icon directory of a theme.
@@ -16,11 +17,39 @@ struct IconDir {
     context: String,
 }
 
-/// Each theme's icon directories (existing ones, all base dirs), best
-/// first: big rasters and vectors win. Themes in inheritance order.
-fn chain() -> &'static Vec<Vec<IconDir>> {
-    static CHAIN: OnceLock<Vec<Vec<IconDir>>> = OnceLock::new();
-    CHAIN.get_or_init(build_chain)
+/// Themes not read yet, in inheritance order, and every theme seen.
+struct Unread {
+    queue: Vec<String>,
+    seen: HashSet<String>,
+}
+
+/// The icon directories (existing ones, all base dirs) of the `i`th theme
+/// in inheritance order, best first: big rasters and vectors win. Themes
+/// are read as they're reached: most icons are in the first, and checking
+/// the hundreds of directories of the others is slow from a cold disk.
+fn level(i: usize) -> Option<Arc<Vec<IconDir>>> {
+    static READ: RwLock<Vec<Arc<Vec<IconDir>>>> = RwLock::new(Vec::new());
+    static UNREAD: LazyLock<Mutex<Unread>> = LazyLock::new(|| {
+        Mutex::new(Unread { queue: vec![user_theme()], seen: HashSet::new() })
+    });
+    let read = || READ.read().unwrap().get(i).cloned();
+    if let Some(dirs) = read() {
+        return Some(dirs);
+    }
+    // Its own lock, so icons in the themes already read don't wait for this
+    let mut unread = UNREAD.lock().unwrap();
+    loop {
+        if let Some(dirs) = read() {
+            return Some(dirs);
+        }
+        let dirs = read_next(&mut unread)?;
+        READ.write().unwrap().push(Arc::new(dirs));
+    }
+}
+
+/// Every theme's icon directories (see `level`).
+fn levels() -> impl Iterator<Item = Arc<Vec<IconDir>>> {
+    (0..).map_while(level)
 }
 
 /// An icon name the theme (or a theme it inherits) has.
@@ -37,8 +66,8 @@ pub struct Listed {
 pub fn list_all() -> Vec<Listed> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for dirs in chain() {
-        for dir in dirs {
+    for dirs in levels() {
+        for dir in dirs.iter() {
             let Ok(rd) = std::fs::read_dir(&dir.path) else { continue; };
             for entry in rd.flatten() {
                 let file = entry.file_name();
@@ -53,9 +82,9 @@ pub fn list_all() -> Vec<Listed> {
     out
 }
 
-/// Read the theme files in the background so the first lookup doesn't wait.
+/// Read the first theme in the background so the first lookup doesn't wait.
 pub fn prewarm() {
-    std::thread::spawn(|| { chain(); });
+    std::thread::spawn(|| { level(0); });
 }
 
 /// Icon file for a theme icon name (or a path, absolute or from ~/), as
@@ -85,8 +114,8 @@ fn with_kind(path: PathBuf) -> (PathBuf, bool) {
 }
 
 fn find(name: &str) -> Option<PathBuf> {
-    for dirs in chain() {
-        for dir in dirs {
+    for dirs in levels() {
+        for dir in dirs.iter() {
             for ext in ["png", "svg", "svgz", "xpm"] {
                 let p = dir.path.join(format!("{name}.{ext}"));
                 if p.exists() {
@@ -206,32 +235,37 @@ fn read_index(theme_dir: &Path) -> Option<ThemeIndex> {
     Some((dirs, inherits))
 }
 
-fn build_chain() -> Vec<Vec<IconDir>> {
-    let bases = base_dirs();
-    let mut chain = Vec::new();
-    let mut queue = vec![user_theme()];
-    let mut seen = HashSet::new();
-
-    while !queue.is_empty() || !seen.contains("hicolor") {
-        let theme = if queue.is_empty() { "hicolor".to_string() } else { queue.remove(0) };
-        if !seen.insert(theme.clone()) {
-            continue;
+/// Read the next theme's icon directories; `None` after the last.
+fn read_next(unread: &mut Unread) -> Option<Vec<IconDir>> {
+    let theme = loop {
+        let theme = if !unread.queue.is_empty() {
+            unread.queue.remove(0)
+        } else if !unread.seen.contains("hicolor") {
+            "hicolor".to_string()
+        } else {
+            return None;
+        };
+        if unread.seen.insert(theme.clone()) {
+            break theme;
         }
-        let mut inherits = Vec::new();
-        let mut dirs: Vec<(IconDir, u32)> = Vec::new();
-        for base in &bases {
-            let theme_dir = base.join(&theme);
-            let Some((sub, inh)) = read_index(&theme_dir) else { continue; };
-            if inherits.is_empty() { inherits = inh; }
-            dirs.extend(sub.into_iter()
-                .map(|(d, score, context)| (IconDir { path: theme_dir.join(d), context }, score))
-                .filter(|(d, _)| d.path.is_dir()));
-        }
-        // Stable: equal scores keep base-dir order (user dirs first)
-        dirs.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
-        chain.push(dirs.into_iter().map(|(d, _)| d).collect());
-        queue.extend(inherits.into_iter().filter(|t| !seen.contains(t)));
+    };
+    let mut inherits = Vec::new();
+    let mut dirs: Vec<(IconDir, u32)> = Vec::new();
+    for base in base_dirs() {
+        let theme_dir = base.join(&theme);
+        let Some((sub, inh)) = read_index(&theme_dir) else { continue; };
+        if inherits.is_empty() { inherits = inh; }
+        // An index can list hundreds of directories that aren't there:
+        // don't check inside those whose top one is missing
+        let present: HashSet<_> = std::fs::read_dir(&theme_dir).into_iter()
+            .flatten().flatten().map(|e| e.file_name()).collect();
+        dirs.extend(sub.into_iter()
+            .filter(|(d, _, _)| Path::new(d).iter().next().is_some_and(|top| present.contains(top)))
+            .map(|(d, score, context)| (IconDir { path: theme_dir.join(d), context }, score))
+            .filter(|(d, _)| d.path.is_dir()));
     }
-    chain
+    // Stable: equal scores keep base-dir order (user dirs first)
+    dirs.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+    unread.queue.extend(inherits.into_iter().filter(|t| !unread.seen.contains(t)));
+    Some(dirs.into_iter().map(|(d, _)| d).collect())
 }
-
