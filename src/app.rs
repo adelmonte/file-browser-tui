@@ -2212,8 +2212,9 @@ impl App {
 
     /// Open with the default app; a file in an archive is unpacked first.
     pub fn open_file(&mut self, path: &std::path::Path) {
+        let terminal = crate::actions::terminal_bin(self);
         if !crate::vfs::is_virtual(path) {
-            crate::launch::detach(std::process::Command::new("xdg-open").arg(path));
+            crate::apps::open_default(path, &terminal);
             return;
         }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -2223,7 +2224,7 @@ impl App {
         std::thread::spawn(move || {
             let msg = match crate::vfs::materialize(&path) {
                 Ok(real) => {
-                    crate::launch::detach(std::process::Command::new("xdg-open").arg(&real));
+                    crate::apps::open_default(&real, &terminal);
                     None
                 }
                 Err(e) => Some(format!("Couldn't unpack {name}: {e}")),
@@ -2241,7 +2242,7 @@ impl App {
                     self.navigate_to(entry.path);
                 } else if self.pick.is_some() {
                     crate::pick::accept(self);
-                } else if crate::vfs::browsable(&entry.path) {
+                } else if crate::vfs::browsable(&entry.path) && entry.size != Some(0) {
                     self.navigate_to(entry.path);
                 } else {
                     self.open_file(&entry.path);

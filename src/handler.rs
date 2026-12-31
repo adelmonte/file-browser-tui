@@ -1104,8 +1104,7 @@ pub fn handle_mouse(app: &mut App, ev: MouseEvent) {
                             e.mime_type.clone().or_else(|| crate::mime::detect(&e.path))
                                 .unwrap_or_else(|| "application/octet-stream".into())
                         };
-                        let (default, others) = crate::apps::apps_for(&mime);
-                        default.into_iter().chain(others).collect()
+                        crate::apps::apps_for_file(&mime, !e.is_dir && e.size == Some(0))
                     }).unwrap_or_default(),
                     _ => Vec::new(),
                 };

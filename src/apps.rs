@@ -211,6 +211,35 @@ pub fn apps_for(mime: &str) -> (Option<DesktopApp>, Vec<DesktopApp>) {
     }
 }
 
+/// Applications for a file, the default first. An empty file is only good for
+/// typing into, whatever its name says, so the text editor comes first.
+pub fn apps_for_file(mime: &str, empty: bool) -> Vec<DesktopApp> {
+    let (default, others) = apps_for(mime);
+    let apps = default.into_iter().chain(others).collect();
+    if empty { editor_first(apps, apps_for("text/plain").0) } else { apps }
+}
+
+fn editor_first(mut apps: Vec<DesktopApp>, editor: Option<DesktopApp>) -> Vec<DesktopApp> {
+    if let Some(editor) = editor {
+        apps.retain(|a| a.id != editor.id);
+        apps.insert(0, editor);
+    }
+    apps
+}
+
+/// Open a file on disk with its default app. Empty ones go to the text
+/// editor: xdg-open types them inode/x-empty, which no app is set for, and
+/// falls back to the web browser.
+pub fn open_default(path: &Path, terminal: &str) {
+    if std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
+        && let Some(editor) = apps_for("text/plain").0
+    {
+        launch(&editor, &[path.to_path_buf()], terminal);
+        return;
+    }
+    crate::launch::detach(Command::new("xdg-open").arg(path));
+}
+
 /// Split an Exec value into arguments (desktop entry quoting rules).
 fn split_exec(exec: &str) -> Vec<String> {
     let mut args = Vec::new();
@@ -306,6 +335,17 @@ mod tests {
         assert_eq!(lines, vec![vec!["okular", "--title=X", "/a b.pdf", "/c.pdf", "--x", "--icon", "okular"]]);
         let one = DesktopApp { exec: "gimp %f".into(), ..app };
         assert_eq!(command_lines(&one, &["/a".into(), "/b".into()]), vec![vec!["gimp", "/a"], vec!["gimp", "/b"]]);
+    }
+
+    #[test]
+    fn empty_files_offer_the_editor_first() {
+        let app = |id: &str| DesktopApp {
+            id: id.into(), name: id.into(), exec: id.into(), icon: None, terminal: false, path: id.into(), mimes: vec![],
+        };
+        let ids = |apps: Vec<DesktopApp>| apps.into_iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(editor_first(vec![app("firefox"), app("vim")], Some(app("vim")))), ["vim", "firefox"]);
+        assert_eq!(ids(editor_first(vec![], Some(app("vim")))), ["vim"]);
+        assert_eq!(ids(editor_first(vec![app("firefox")], None)), ["firefox"]);
     }
 
     #[test]

@@ -800,7 +800,7 @@ fn terminal_command(app: &App) -> String {
 }
 
 /// Terminal program for apps that need one (Terminal=true).
-fn terminal_bin(app: &App) -> String {
+pub fn terminal_bin(app: &App) -> String {
     terminal_command(app).split_whitespace().next().unwrap_or(TERMINALS[0]).to_string()
 }
 

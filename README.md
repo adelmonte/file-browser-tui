@@ -77,6 +77,7 @@ action also has a keyboard shortcut.
   and Dolphin, Nautilus and others, and paste copied text or pictures as new files.
 - **Drag and drop**: rubber-band selection, dragging onto folders and places, and
   dropping files in from other programs.
+- **Empty files** open in your text editor, whatever their name.
 - **Right-click menus**: Open With (your desktop's apps), Open Terminal Here, Compress,
   Extract, Set as Wallpaper (pictures), Send to Device (KDE Connect), Properties, and
   your own actions. KDE service
