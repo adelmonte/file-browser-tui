@@ -5,7 +5,7 @@ pkgver=1.8.0
 pkgrel=1
 pkgdesc="A Dolphin-like file manager for kitty"
 arch=('x86_64')
-url="https://github.com/adelmonte/file-browser-tui"
+url="https://git.nativelinux.io/native/file-browser-tui"
 license=('GPL-3.0-or-later')
 depends=('libgcc' 'glibc' 'libarchive' 'librsvg' 'shared-mime-info' 'hicolor-icon-theme')
 makedepends=('cargo')
@@ -26,8 +26,8 @@ optdepends=(
     'xdg-desktop-portal-tui: use as the Open and Save dialog for other programs'
 )
 install=file-browser-tui.install
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('a5ae528b58b472bdd69f621855442e024499e65edd55ed05b18c1585e1994c66')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('c5040d090081193ab17f89f4f940bf1e844f41b4932ea304631c2fef45d803b7')
 
 prepare() {
     cd "$pkgname-$pkgver"
