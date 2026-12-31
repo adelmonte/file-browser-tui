@@ -78,7 +78,7 @@ action also has a keyboard shortcut.
 - **Drag and drop**: rubber-band selection, dragging onto folders and places, and
   dropping files in from other programs.
 - **Empty files** open in your text editor, whatever their name.
-- **Right-click menus**: Open With (your desktop's apps), Open Terminal Here, Compress,
+- **Right-click menus**: Open With (your desktop's apps, or any installed one through Other Application), Open Terminal Here, Compress,
   Extract, Set as Wallpaper (pictures), Send to Device (KDE Connect), Properties, and
   your own actions. KDE service
   menus you already have are imported on first run.

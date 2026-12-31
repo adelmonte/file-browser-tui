@@ -18,6 +18,8 @@ pub struct DesktopApp {
     pub icon: Option<String>,
     pub terminal: bool,
     pub path: PathBuf,
+    /// NoDisplay: opens files, but isn't listed among the apps.
+    no_display: bool,
     mimes: Vec<String>,
 }
 
@@ -91,6 +93,7 @@ fn parse(path: &Path, id: String) -> Option<DesktopApp> {
         icon: fields.get("Icon").map(|s| s.to_string()).filter(|s| !s.is_empty()),
         terminal: truthy("Terminal"),
         path: path.to_path_buf(),
+        no_display: truthy("NoDisplay"),
         mimes: fields.get("MimeType").map(|m| m.split(';').filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default(),
     })
 }
@@ -240,6 +243,13 @@ pub fn open_default(path: &Path, terminal: &str) {
     crate::launch::detach(Command::new("xdg-open").arg(path));
 }
 
+/// Every app a menu would list, by name.
+pub fn all_apps() -> Vec<DesktopApp> {
+    let mut apps: Vec<DesktopApp> = installed().values().filter(|a| !a.no_display).cloned().collect();
+    apps.sort_by_key(|a| (a.name.to_lowercase(), a.id.clone()));
+    apps
+}
+
 /// Split an Exec value into arguments (desktop entry quoting rules).
 fn split_exec(exec: &str) -> Vec<String> {
     let mut args = Vec::new();
@@ -322,6 +332,16 @@ pub fn launch(app: &DesktopApp, paths: &[PathBuf], terminal: &str) {
 }
 
 #[cfg(test)]
+impl DesktopApp {
+    pub fn named(name: &str, id: &str) -> Self {
+        Self {
+            id: id.into(), name: name.into(), exec: id.into(), icon: None, terminal: false, path: id.into(),
+            no_display: false, mimes: vec![],
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -329,7 +349,7 @@ mod tests {
     fn exec_expansion() {
         let app = DesktopApp {
             id: "x.desktop".into(), name: "X".into(), exec: r#"okular "--title=%c" %U --x %i"#.into(),
-            icon: Some("okular".into()), terminal: false, path: "/a/x.desktop".into(), mimes: vec![],
+            icon: Some("okular".into()), terminal: false, path: "/a/x.desktop".into(), no_display: false, mimes: vec![],
         };
         let lines = command_lines(&app, &["/a b.pdf".into(), "/c.pdf".into()]);
         assert_eq!(lines, vec![vec!["okular", "--title=X", "/a b.pdf", "/c.pdf", "--x", "--icon", "okular"]]);
@@ -339,9 +359,7 @@ mod tests {
 
     #[test]
     fn empty_files_offer_the_editor_first() {
-        let app = |id: &str| DesktopApp {
-            id: id.into(), name: id.into(), exec: id.into(), icon: None, terminal: false, path: id.into(), mimes: vec![],
-        };
+        let app = |id: &str| DesktopApp::named(id, id);
         let ids = |apps: Vec<DesktopApp>| apps.into_iter().map(|a| a.id).collect::<Vec<_>>();
         assert_eq!(ids(editor_first(vec![app("firefox"), app("vim")], Some(app("vim")))), ["vim", "firefox"]);
         assert_eq!(ids(editor_first(vec![], Some(app("vim")))), ["vim"]);

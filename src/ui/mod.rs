@@ -9,6 +9,7 @@ pub mod kitty;
 pub mod menu;
 pub mod pickbar;
 pub mod properties;
+pub mod app_picker;
 pub mod icon_picker;
 pub mod searchbar;
 pub mod sidebar;
@@ -159,6 +160,10 @@ pub fn render(f: &mut Frame, app: &mut App) {
             None => properties::render_properties(f, &props),
         }
         app.properties = Some(props);
+    }
+    if let Some(mut picker) = app.app_picker.take() {
+        app_picker::render(f, app, &mut picker);
+        app.app_picker = Some(picker);
     }
     if app.show_help {
         help::render_help(f, app);
@@ -315,6 +320,9 @@ pub fn dialog_rects(app: &App, term: Rect) -> Vec<Rect> {
     }
     if let Some(p) = &app.properties {
         rects.push(properties::properties_rect(p, term));
+    }
+    if app.app_picker.is_some() {
+        rects.push(app_picker::rect(term));
     }
     if app.name_prompt.is_some() {
         rects.push(centered(term, 52, 7));

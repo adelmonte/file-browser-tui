@@ -24,6 +24,8 @@ pub enum MenuAction {
     Open,
     /// Open with `App::open_with[i]`.
     OpenWith(usize),
+    /// Choose among all installed apps.
+    OpenWithOther,
     OpenTerminal,
     OpenPath,
     OpenPathNewWindow,
@@ -200,12 +202,14 @@ pub fn build_context_menu(app: &App, target: MenuTarget) -> Vec<MenuItem> {
                 _ => items.push(MenuItem::new("\u{f07c}  Open", MenuAction::Open)),
             }
             let skip = usize::from(!is_dir);
-            if apps.len() > skip {
-                let others = apps.iter().enumerate().skip(skip)
-                    .map(|(i, a)| MenuItem::with_icon(&a.name, a.icon.clone(), MenuAction::OpenWith(i)))
-                    .collect();
-                items.push(MenuItem::sub("\u{f08e}  Open With", others));
+            let mut others: Vec<MenuItem> = apps.iter().enumerate().skip(skip)
+                .map(|(i, a)| MenuItem::with_icon(&a.name, a.icon.clone(), MenuAction::OpenWith(i)))
+                .collect();
+            if !others.is_empty() {
+                others.push(MenuItem::sep());
             }
+            others.push(MenuItem::new("\u{f002}  Other Application\u{2026}", MenuAction::OpenWithOther));
+            items.push(MenuItem::sub("\u{f08e}  Open With", others));
             if is_dir {
                 items.push(MenuItem::new("\u{f2d2}  Open in New Tab", MenuAction::OpenNewTab));
                 items.push(MenuItem::new("\u{f2d0}  Open in New Window", MenuAction::OpenNewWindow));

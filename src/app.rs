@@ -337,6 +337,7 @@ pub struct App {
     pub menu: Option<MenuState>,
     pub dnd: crate::dnd::Dnd,
     pub properties: Option<PropertiesState>,
+    pub app_picker: Option<crate::ui::app_picker::AppPicker>,
     pub rename_state: Option<RenameState>,
     pub drag_state: DragState,
     pub click_tracker: ClickTracker,
@@ -658,6 +659,7 @@ impl App {
             menu: None,
             dnd: Default::default(),
             properties: None,
+            app_picker: None,
             rename_state: None,
             drag_state: DragState::Idle,
             click_tracker: ClickTracker::default(),
@@ -1734,7 +1736,7 @@ impl App {
     /// side's wishes are gathered first and planned after this side's.
     /// A menu or dialog is open over the window.
     pub fn overlay_open(&self) -> bool {
-        self.menu.is_some() || self.show_help || self.properties.is_some() || self.name_prompt.is_some()
+        self.menu.is_some() || self.show_help || self.properties.is_some() || self.app_picker.is_some() || self.name_prompt.is_some()
             || self.conflict_prompt.is_some() || self.confirm_delete.is_some() || self.unlock_prompt.is_some()
             || self.pick.as_ref().is_some_and(|p| p.confirm_replace.is_some())
     }

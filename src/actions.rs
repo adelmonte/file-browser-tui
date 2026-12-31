@@ -36,12 +36,13 @@ pub fn execute(app: &mut App, action: MenuAction, target: MenuTarget) {
 
         MenuAction::OpenWith(i) => {
             if let Some(desktop_app) = app.open_with.get(i).cloned() {
-                let paths: Result<Vec<PathBuf>, String> = action_paths(app, target).iter().map(|p| crate::vfs::materialize(p)).collect();
-                match paths {
-                    Ok(paths) => crate::apps::launch(&desktop_app, &paths, &terminal_bin(app)),
-                    Err(e) => app.notify(format!("Couldn't unpack: {e}")),
-                }
+                let paths = action_paths(app, target);
+                open_with(app, &desktop_app, &paths);
             }
+        }
+        MenuAction::OpenWithOther => {
+            let paths = action_paths(app, target);
+            app.app_picker = Some(crate::ui::app_picker::AppPicker::new(paths, crate::apps::all_apps()));
         }
 
         MenuAction::OpenPath => {
@@ -789,6 +790,15 @@ fn wallpaper_command(path: &Path) -> Command {
     let mut cmd = Command::new("wallpaper");
     cmd.arg("img").arg(path);
     cmd
+}
+
+/// Open files with an app, unpacked first when in an archive or on a phone.
+pub fn open_with(app: &mut App, desktop_app: &crate::apps::DesktopApp, paths: &[PathBuf]) {
+    let paths: Result<Vec<PathBuf>, String> = paths.iter().map(|p| crate::vfs::materialize(p)).collect();
+    match paths {
+        Ok(paths) => crate::apps::launch(desktop_app, &paths, &terminal_bin(app)),
+        Err(e) => app.notify(format!("Couldn't unpack: {e}")),
+    }
 }
 
 fn terminal_command(app: &App) -> String {

@@ -178,6 +178,14 @@ pub fn handle_key(app: &mut App, ev: KeyEvent) -> bool {
         return false;
     }
 
+    if app.conflict_prompt.is_none()
+        && let Some(picker) = &mut app.app_picker
+    {
+        let outcome = picker.handle_key(ev);
+        finish_app_picker(app, outcome);
+        return false;
+    }
+
     // A file operation waiting on a name clash. Alt+letter picks like
     // Dolphin's mnemonics; typing edits the new name, Enter renames
     if let Some(ref mut p) = app.conflict_prompt {
@@ -586,9 +594,40 @@ fn choose_folder_icon(app: &mut App, icon: Option<String>) {
     }
 }
 
+fn finish_app_picker(app: &mut App, outcome: crate::ui::app_picker::Outcome) {
+    use crate::ui::app_picker::Outcome;
+    match outcome {
+        Outcome::Stay => {}
+        Outcome::Close => app.app_picker = None,
+        Outcome::Choose(desktop_app, paths) => {
+            app.app_picker = None;
+            actions::open_with(app, &desktop_app, &paths);
+        }
+    }
+}
+
 pub fn handle_mouse(app: &mut App, ev: MouseEvent) {
     let col = ev.column;
     let row = ev.row;
+
+    // Under a name clash's dialog, which can come up at any time
+    if app.conflict_prompt.is_none()
+        && let Some(picker) = &mut app.app_picker
+    {
+        use crate::ui::app_picker::Outcome;
+        let s = app.last_terminal_size;
+        let area = crate::ui::app_picker::rect(Rect { x: 0, y: 0, width: s.width, height: s.height });
+        let outcome = match ev.kind {
+            MouseEventKind::Down(MouseButton::Left) if contains(area, col, row) => picker.click(col, row),
+            MouseEventKind::Down(_) if !contains(area, col, row) => Outcome::Close,
+            MouseEventKind::ScrollDown => { picker.scroll_rows(1); Outcome::Stay }
+            MouseEventKind::ScrollUp => { picker.scroll_rows(-1); Outcome::Stay }
+            MouseEventKind::Moved => { app.mouse_pos = Some((col, row)); Outcome::Stay }
+            _ => Outcome::Stay,
+        };
+        finish_app_picker(app, outcome);
+        return;
+    }
 
     // The folder icon chooser takes the mouse while open
     if let Some(picker) = app.properties.as_mut().and_then(|p| p.icon_picker.as_mut()) {
@@ -1309,6 +1348,33 @@ mod tests {
         mouse(&mut app, MouseEventKind::Down(MouseButton::Right), at_c);
         assert!(app.multi_selection.is_empty());
         assert_eq!(app.selection, Some(c));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_empty_file_can_be_opened_with_any_app() {
+        let (mut app, mut term, dir) = app_in("openwith", |d| std::fs::write(d.join("empty"), "").unwrap());
+        let (_, at) = cell(&app, "empty");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Right), at);
+        let m = app.menu.take().expect("a menu");
+        let sub = m.items.iter().find(|i| i.label.ends_with("Open With")).expect("Open With");
+        assert_eq!(sub.submenu.last().unwrap().action, menu::MenuAction::OpenWithOther);
+        actions::execute(&mut app, menu::MenuAction::OpenWithOther, m.target);
+        draw(&mut app, &mut term);
+        let text = |t: &ratatui::Terminal<ratatui::backend::TestBackend>| {
+            t.backend().buffer().content().iter().map(|c| c.symbol()).collect::<String>()
+        };
+        assert!(text(&term).contains(" Open empty with "));
+        for c in "zzqx".chars() {
+            handle_key(&mut app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        draw(&mut app, &mut term);
+        assert!(text(&term).contains("No applications match"));
+        // Nothing to open with: stays, and Esc leaves
+        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.app_picker.is_some());
+        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.app_picker.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
